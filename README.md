@@ -22,9 +22,11 @@ git clone <dieses Repo> ~/medien-server && cd ~/medien-server
 cp .env.example .env            # Tailscale-Domain eintragen (oder leer lassen)
 docker compose up -d
 cp scripts/systemd/* ~/.config/systemd/user/
-systemctl --user enable --now auto-sort-media.timer download-guard.timer serien-puffer.timer
+systemctl --user enable --now auto-sort-media.timer download-guard.timer serien-puffer.timer umwandlung-live.service
 ```
 Medien liegen in `~/Medien/{YouTube,Podcasts,Hoerbuecher,Buecher}`. Serien gehören nach `~/Medien/YouTube/Serien/<Serienname>/`, mit `S01E01 - ` vor dem Dateinamen. OfflineMedia zeigt sie dann in eigener Rubrik, in Folgenreihenfolge und nie beim Zufalls-Button.
+
+Läuft `scripts/webm-to-mp4.sh`, zeigt http://localhost:8086 live, wie weit die Umwandlung ist (Balken pro Datei und gesamt).
 
 ### Serien aus der Mediathek (optional)
 ```bash

@@ -1,0 +1,9 @@
+[Unit]
+Description=Live-Seite zur WebM→MP4-Umwandlung → http://localhost:8086
+
+[Service]
+ExecStart=/usr/bin/python3 %h/medien-server/scripts/umwandlung-live.py
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
