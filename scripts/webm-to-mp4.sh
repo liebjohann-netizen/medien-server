@@ -4,6 +4,7 @@
 # MAX_W×MAX_H (Xiaomi 15: 2670×1200), vergrößert nie.
 # Überspringt bereits geschaute Videos (.offlinemedia-events.json), damit sie nicht als „neu“
 # zurückkommen. Die alte Datei wird erst gelöscht, wenn die neue fertig und geprüft ist.
+# Umgewandelte Videos (samt .jpg/.nfo) bekommen „() “ vor den Namen – so sieht man in der App, was fertig ist.
 # Aufruf: scripts/webm-to-mp4.sh [Ordner]   (Standard: ~/Medien/YouTube)
 set -uo pipefail
 
@@ -34,8 +35,10 @@ duration() { "${FP[@]}" -v error -show_entries format=duration -of csv=p=0 "$1" 
 ok=0 skip=0 fail=0
 while IFS= read -r -d '' src; do
   stem="${src%.webm}"
+  dir="${src%/*}" base="${stem##*/}"
+  new="$dir/() $base"
   id=$(grep -oP '\[\K[A-Za-z0-9_-]{11}(?=\]$)' <<<"$(basename "$stem")" || true)
-  if [[ -e "$stem.mp4" ]] || { [[ -n "$id" ]] && watched_ids | grep -qxF "$id"; }; then
+  if [[ -e "$new.mp4" ]] || { [[ -n "$id" ]] && watched_ids | grep -qxF "$id"; }; then
     skip=$((skip+1)); continue
   fi
   tmp="$WORK/current.mp4"
@@ -49,8 +52,9 @@ while IFS= read -r -d '' src; do
     d_src=$(duration "$src"); d_new=$(duration "$tmp")
     if [[ -n "$d_src" && -n "$d_new" ]] && (( d_new >= d_src - 2 )); then
       touch -r "$src" "$tmp"            # Sortierung „neu zuerst“ bleibt erhalten
-      mv "$tmp" "$stem.mp4" && rm -f "$src"
-      ok=$((ok+1)); echo "   ✓ $(du -h "$stem.mp4" | cut -f1)"
+      mv "$tmp" "$new.mp4" && rm -f "$src" || { fail=$((fail+1)); continue; }
+      for f in "$stem".*; do [[ -e "$f" ]] && mv "$f" "$dir/() ${f##*/}"; done   # .jpg/.nfo mitnehmen
+      ok=$((ok+1)); echo "   ✓ $(du -h "$new.mp4" | cut -f1)"
       continue
     fi
     echo "   ✗ Prüfung fehlgeschlagen (Dauer $d_src s → $d_new s), Original bleibt"
