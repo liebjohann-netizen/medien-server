@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MediathekSwipe · ÖRR Dokus, Filme &amp; Serien</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">📺</div>
+        <div>
+          <div class="brand-title">MediathekSwipe</div>
+          <div class="brand-sub">ARD · ZDF · ARTE · 3sat · funk · Phoenix → direkt als HD-MP4 auf dein Handy</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="swipe" role="tab">Swipen</button>
+        <button class="nav-tab" data-tab="downloads" role="tab">
+          Geladen <span class="badge" id="downloadsBadge">0</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <span class="status-pill" id="libraryPill">
+          <span class="dot"></span>
+          <span id="libraryPillText">~/Medien/YouTube</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- TAB: SWIPE -->
+    <main class="tab-panel active" id="tab-swipe">
+      <div class="filters-bar">
+        <div class="filter-group" id="channelFilters">
+          <button class="chip active" data-val="all">Alle ÖRR</button>
+          <button class="chip" data-val="arte">ARTE</button>
+          <button class="chip" data-val="zdf">ZDF</button>
+          <button class="chip" data-val="ard">ARD</button>
+          <button class="chip" data-val="3sat">3sat</button>
+          <button class="chip" data-val="funk">funk</button>
+          <button class="chip" data-val="phoenix">Phoenix</button>
+        </div>
+
+        <div class="filter-group" id="topicFilters">
+          <button class="chip active" data-val="all">Alle Themen</button>
+          <button class="chip" data-val="doku">Doku</button>
+          <button class="chip" data-val="wissenschaft">Wissenschaft</button>
+          <button class="chip" data-val="geschichte">Geschichte</button>
+          <button class="chip" data-val="kultur">Kultur</button>
+          <button class="chip" data-val="film">Spielfilm</button>
+          <button class="chip" data-val="serie">Serie</button>
+          <button class="chip" data-val="satire">Satire</button>
+          <button class="chip" data-val="anime">Animation / Anime</button>
+        </div>
+
+        <div class="filter-group" id="durationFilters">
+          <button class="chip active" data-val="all">Alle Längen (10m+)</button>
+          <button class="chip" data-val="medium">15–45 Min</button>
+          <button class="chip" data-val="long">45–90 Min</button>
+          <button class="chip" data-val="movie">90+ Min</button>
+        </div>
+
+        <div class="search-row">
+          <form class="search-form" id="searchForm">
+            <input type="search" id="searchInput" placeholder="Thema, Titel oder Sendung suchen (z. B. Terra X, Weltall, Japan, Kurzfilm…)" />
+            <button type="submit" class="btn secondary">Suchen</button>
+          </form>
+          <button type="button" class="btn ghost" id="btnResetLeft" title="Verworfene Sendungen wieder anzeigen">↺ Verworfene zurücksetzen</button>
+        </div>
+        <div class="owned-hint" id="ownedHint">Rechts-Swipe lädt im Hintergrund als HD-MP4 + Vorschaubild und sortiert direkt in die passende Kategorie (Dokus, Wissenschaft, Geschichte &amp; Politik, Filme &amp; Serien…).</div>
+      </div>
+
+      <div class="swipe-stage">
+        <div class="deck-area" id="deckArea">
+          <div class="card-skeleton">Lade ÖRR-Mediathek…</div>
+        </div>
+
+        <div class="swipe-controls">
+          <button class="ctrl-btn small" id="btnUndo" title="Letzten Links-Swipe rückgängig (Z)">↶</button>
+          <button class="ctrl-btn nope" id="btnLeft" title="Überspringen (←)">
+            <span>✕</span>
+            <small>Weg</small>
+          </button>
+          <button class="ctrl-btn like" id="btnRight" title="HD-MP4 laden (→)">
+            <span>♥</span>
+            <small>Laden</small>
+          </button>
+        </div>
+
+        <div class="hotkey-hint">
+          Tastatur: <kbd>←</kbd> Weg · <kbd>→</kbd> Laden · <kbd>Z</kbd> Zurück
+        </div>
+      </div>
+    </main>
+
+    <!-- TAB: DOWNLOADS -->
+    <main class="tab-panel" id="tab-downloads">
+      <div class="panel-header">
+        <div>
+          <h2>Über MediathekSwipe geladene Videos</h2>
+          <p class="muted">Werden automatisch thematisch in <code>~/Medien/YouTube/&lt;Kategorie&gt;</code> einsortiert &amp; per Syncthing in OfflineMedia synchronisiert.</p>
+        </div>
+      </div>
+      <div class="downloads-list" id="downloadsList"></div>
+    </main>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

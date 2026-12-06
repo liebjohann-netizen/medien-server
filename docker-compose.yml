@@ -3,7 +3,7 @@ services:
   metube: # YouTube-Downloader (yt-dlp) → http://localhost:8081
     image: ghcr.io/alexta69/metube:latest
     volumes:
-      - ${HOME}/Medien/YouTube:/downloads
+      - ${MEDIEN_DIR:-${HOME}/Medien}/YouTube:/downloads
     environment:
       - DOWNLOAD_DIR=/downloads
       - OUTPUT_TEMPLATE=%(title)s [%(id)s].%(ext)s
@@ -35,7 +35,7 @@ services:
     ports:
       - "127.0.0.1:8082:8080"
     volumes:
-      - ${HOME}/Medien/YouTube:/downloads
+      - ${MEDIEN_DIR:-${HOME}/Medien}/YouTube:/downloads
 
   audio-swipe: # Hörspiel-, Podcast- & Hörbuch-Swipe → direkt in ~/Medien → http://localhost:8083
     build: ./audio-swipe
@@ -44,8 +44,8 @@ services:
       - "127.0.0.1:8083:8083"
     volumes:
       - ./audio-swipe/state:/data
-      - ${HOME}/Medien/Podcasts:/podcasts
-      - ${HOME}/Medien/Hoerbuecher:/audiobooks
+      - ${MEDIEN_DIR:-${HOME}/Medien}/Podcasts:/podcasts
+      - ${MEDIEN_DIR:-${HOME}/Medien}/Hoerbuecher:/audiobooks
     environment:
       - TZ=Europe/Berlin
       - WORKER_INTERVAL_MINUTES=10
@@ -58,7 +58,19 @@ services:
       - "127.0.0.1:8084:8084"
     volumes:
       - ./book-swipe/state:/data
-      - ${HOME}/Medien/Buecher:/books
+      - ${MEDIEN_DIR:-${HOME}/Medien}/Buecher:/books
+    environment:
+      - TZ=Europe/Berlin
+    restart: unless-stopped
+
+  mediathek-swipe: # ÖRR-Mediathek swipen (ARD, ZDF, ARTE, 3sat, funk, Phoenix) → ~/Medien/YouTube/Mediathek → http://localhost:8085
+    build: ./mediathek-swipe
+    user: "1000:1000"
+    ports:
+      - "127.0.0.1:8085:8085"
+    volumes:
+      - ./mediathek-swipe/state:/data
+      - ${MEDIEN_DIR:-${HOME}/Medien}/YouTube:/videos
     environment:
       - TZ=Europe/Berlin
     restart: unless-stopped
@@ -69,13 +81,14 @@ services:
     depends_on:
       - audio-swipe
       - book-swipe
+      - mediathek-swipe
       - companion
       - syncthing
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
       - ./media-hub/state:/data
-      - ${HOME}/Medien:/medien
+      - ${MEDIEN_DIR:-${HOME}/Medien}:/medien
     environment:
       - TZ=Europe/Berlin
       - AUDIO_SWIPE_URL=http://audio-swipe:8083
@@ -90,7 +103,7 @@ services:
       - TZ=Europe/Berlin
     volumes:
       - ./data/syncthing:/var/syncthing/config
-      - ${HOME}/Medien:/var/syncthing/Medien
+      - ${MEDIEN_DIR:-${HOME}/Medien}:/var/syncthing/Medien
     ports:
       - "127.0.0.1:8384:8384"   # Web-UI (nur lokal)
       - "22000:22000/tcp"       # Sync-Protokoll (TCP)

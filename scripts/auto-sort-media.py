@@ -9,9 +9,12 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
+import urllib.request
 import zipfile
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 BUECHER_DIR = Path.home() / "Medien" / "Buecher"
@@ -80,24 +83,92 @@ def classify_book(title: str, subjs: list[str]) -> str:
     return "Sachbücher & Essays"
 
 
-def read_epub_meta(epub_path: Path) -> tuple[list[str], str]:
+def _clean_summary(text: str) -> str:
+    s = re.sub(r"\s+", " ", (text or "")).strip()
+    s = re.sub(r"\s*\(This is an automatically generated summary\.?\)\s*$", "", s, flags=re.I)
+    return s.strip()
+
+
+def _clean_subjects(raw: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        clean = item.split("--")[0].strip()
+        if not clean or clean.lower() in ("fiction", "text"):
+            continue
+        key = clean.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(clean)
+        if len(out) >= 5:
+            break
+    if not out:
+        for item in raw:
+            clean = item.split("--")[0].strip()
+            if clean and clean.lower() not in seen:
+                seen.add(clean.lower())
+                out.append(clean)
+            if len(out) >= 3:
+                break
+    return out
+
+
+def fetch_gutenberg_summary(gid: str) -> str:
+    url = f"https://www.gutenberg.org/cache/epub/{gid}/pg{gid}.rdf"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "OfflineMedia/1.7"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            raw = resp.read().decode("utf-8", "ignore")
+        m = re.search(r"<pgterms:marc520[^>]*>(.*?)</pgterms:marc520>", raw, re.S | re.I)
+        if m:
+            txt = re.sub(r"<[^>]+>", "", m.group(1))
+            # unescape basic XML entities
+            txt = txt.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"').replace("&#39;", "'")
+            return _clean_summary(txt)
+    except Exception:
+        pass
+    return ""
+
+
+def read_epub_meta(epub_path: Path) -> tuple[list[str], str, str, str | None]:
     subjs: list[str] = []
     lang = "en"
+    desc = ""
+    gid: str | None = None
     if epub_path.suffix.lower() != ".epub":
-        return subjs, lang  # PDFs: genre from the title only
+        return subjs, lang, desc, gid  # PDFs: genre from the title only
     try:
         with zipfile.ZipFile(epub_path) as z:
             opf = next((n for n in z.namelist() if n.endswith(".opf")), None)
             if opf:
-                root = ET.fromstring(z.read(opf))
+                opf_bytes = z.read(opf)
+                root = ET.fromstring(opf_bytes)
                 ns = {"dc": "http://purl.org/dc/elements/1.1/"}
                 subjs = [e.text.strip() for e in root.findall(".//dc:subject", ns) if e.text]
                 langs = [e.text.strip().lower()[:2] for e in root.findall(".//dc:language", ns) if e.text]
                 if langs:
                     lang = langs[0]
+                descs = [e.text.strip() for e in root.findall(".//dc:description", ns) if e.text and e.text.strip()]
+                if descs:
+                    desc = _clean_summary(re.sub(r"<[^>]+>", " ", descs[0]))
+                m = re.search(r"gutenberg\.org/(?:ebooks/|files/)?(\d+)", opf_bytes.decode("utf-8", "ignore"))
+                if m:
+                    gid = m.group(1)
     except Exception:
         pass
-    return subjs, lang
+    return subjs, lang, desc, gid
+
+
+def build_meta_entry(book_path: Path, genre: str, subjs: list[str], lang: str, desc: str, gid: str | None, fetch_online: bool = True) -> dict:
+    if not desc and gid and fetch_online:
+        desc = fetch_gutenberg_summary(gid)
+    entry: dict = {"genre": genre, "lang": lang}
+    clean_subjs = _clean_subjects(subjs)
+    if clean_subjs:
+        entry["subjects"] = clean_subjs
+    if desc:
+        entry["desc"] = desc
+    return entry
 
 
 def sort_new_books() -> int:
@@ -122,14 +193,14 @@ def sort_new_books() -> int:
         if f.is_file() and f.suffix.lower() in BOOK_EXTS:
             if now - f.stat().st_mtime < MIN_FILE_AGE_SECS:
                 continue
-            subjs, lang = read_epub_meta(f)
+            subjs, lang, desc, gid = read_epub_meta(f)
             genre = classify_book(f.stem, subjs)
             target_dir = BUECHER_DIR / genre / f.stem
             target_dir.mkdir(parents=True, exist_ok=True)
             dst = target_dir / f.name
             shutil.move(str(f), str(dst))
             rel = dst.relative_to(BUECHER_DIR).as_posix()
-            meta[rel] = {"genre": genre, "lang": lang}
+            meta[rel] = build_meta_entry(dst, genre, subjs, lang, desc, gid)
             moved += 1
             changed_meta = True
 
@@ -140,7 +211,7 @@ def sort_new_books() -> int:
                 continue
             if any(now - e.stat().st_mtime < MIN_FILE_AGE_SECS for e in epubs):
                 continue
-            subjs, lang = read_epub_meta(epubs[0])
+            subjs, lang, desc, gid = read_epub_meta(epubs[0])
             genre = classify_book(f.name, subjs)
             genre_dir = BUECHER_DIR / genre
             genre_dir.mkdir(parents=True, exist_ok=True)
@@ -150,7 +221,8 @@ def sort_new_books() -> int:
             os.rename(f, dst_dir)
             for e in (e for e in dst_dir.iterdir() if e.suffix.lower() in BOOK_EXTS):
                 rel = e.relative_to(BUECHER_DIR).as_posix()
-                meta[rel] = {"genre": genre, "lang": lang}
+                e_subjs, e_lang, e_desc, e_gid = read_epub_meta(e)
+                meta[rel] = build_meta_entry(e, genre, e_subjs, e_lang, e_desc, e_gid)
             moved += 1
             changed_meta = True
 
@@ -235,7 +307,63 @@ def sort_new_youtube_videos() -> int:
     return moved
 
 
+def enrich_existing_books_meta(max_workers: int = 16) -> tuple[int, int]:
+    """Backfills missing subjects and descriptions in .books-meta.json for all existing books."""
+    if not BUECHER_DIR.exists():
+        return 0, 0
+    meta: dict[str, dict] = {}
+    if BOOKS_META_FILE.exists():
+        try:
+            meta = json.loads(BOOKS_META_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+
+    tasks: list[tuple[str, Path, str, list[str], str, str, str | None]] = []
+    for root, dirs, files in os.walk(BUECHER_DIR):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for fn in files:
+            if fn.startswith(".") or ".syncthing." in fn:
+                continue
+            p = Path(root) / fn
+            if p.suffix.lower() not in BOOK_EXTS:
+                continue
+            rel = p.relative_to(BUECHER_DIR).as_posix()
+            cur = meta.get(rel) or {}
+            if cur.get("desc") and cur.get("subjects"):
+                continue
+            subjs, lang, desc, gid = read_epub_meta(p)
+            genre = cur.get("genre") or (rel.split("/")[0] if "/" in rel else classify_book(p.stem, subjs))
+            lang = cur.get("lang") or lang
+            tasks.append((rel, p, genre, subjs, lang, desc or cur.get("desc", ""), gid))
+
+    updated = 0
+    with_desc = 0
+
+    def worker(t):
+        rel, p, genre, subjs, lang, desc, gid = t
+        return rel, build_meta_entry(p, genre, subjs, lang, desc, gid, fetch_online=True)
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = [pool.submit(worker, t) for t in tasks]
+        for i, fut in enumerate(as_completed(futs), 1):
+            rel, entry = fut.result()
+            meta[rel] = entry
+            updated += 1
+            if entry.get("desc"):
+                with_desc += 1
+            if i % 200 == 0:
+                print(f"Enriched {i}/{len(tasks)} books ({with_desc} descriptions)...", flush=True)
+
+    meta = {k: v for k, v in meta.items() if (BUECHER_DIR / k).exists()}
+    BOOKS_META_FILE.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return updated, with_desc
+
+
 def main() -> None:
+    if "--enrich-meta" in sys.argv:
+        updated, with_desc = enrich_existing_books_meta()
+        print(f"Enriched {updated} books ({with_desc} with descriptions).")
+        return
     b = sort_new_books()
     v = sort_new_youtube_videos()
     print(f"Auto-sort complete: {b} new books, {v} new videos sorted.")

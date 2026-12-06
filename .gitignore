@@ -1,6 +1,7 @@
 data/
 audio-swipe/state/
 book-swipe/state/
+mediathek-swipe/state/
 media-hub/state/
 **/__pycache__/
 offline-tube/
