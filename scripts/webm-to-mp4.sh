@@ -11,6 +11,7 @@ set -uo pipefail
 ROOT="${1:-$HOME/Medien/YouTube}"
 MAX_W=2670 MAX_H=1200
 WORK="$HOME/.cache/webm-to-mp4"   # außerhalb des Syncthing-Ordners, gleiches Dateisystem
+PRIO="$WORK/priority.txt"         # optionale Warteschlange (relative Pfade unter $ROOT, eine pro Zeile)
 mkdir -p "$WORK"
 
 if command -v ffmpeg >/dev/null; then FF=(ffmpeg); FP=(ffprobe)
@@ -32,8 +33,27 @@ EOF
 
 duration() { "${FP[@]}" -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null | cut -d. -f1; }
 
+declare -A SEEN=()
+
+next_file() {
+  if [[ -s "$PRIO" ]]; then
+    local line p
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ -z "$line" ]] && continue
+      p="$line"; [[ "$p" != /* ]] && p="$ROOT/$p"
+      [[ -f "$p" && -z "${SEEN[$p]+x}" ]] && { printf '%s' "$p"; return 0; }
+    done < "$PRIO"
+  fi
+  local f
+  while IFS= read -r -d '' f; do
+    [[ -z "${SEEN[$f]+x}" ]] && { printf '%s' "$f"; return 0; }
+  done < <(find "$ROOT" -path '*/.st*' -prune -o -type f -name '*.webm' -print0)
+  return 1
+}
+
 ok=0 skip=0 fail=0
-while IFS= read -r -d '' src; do
+while src=$(next_file); do
+  SEEN["$src"]=1
   stem="${src%.webm}"
   dir="${src%/*}" base="${stem##*/}"
   new="$dir/() $base"
@@ -62,6 +82,6 @@ while IFS= read -r -d '' src; do
     echo "   ✗ ffmpeg-Fehler, Original bleibt"
   fi
   rm -f "$tmp"; fail=$((fail+1))
-done < <(find "$ROOT" -path '*/.st*' -prune -o -type f -name '*.webm' -print0)
+done
 
 echo "Fertig: $ok umgewandelt, $skip übersprungen, $fail fehlgeschlagen."

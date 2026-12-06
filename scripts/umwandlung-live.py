@@ -7,6 +7,7 @@ import json, os, re, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.expanduser(os.environ.get("ROOT", "~/Medien/YouTube"))
+PRIO_FILE = os.path.expanduser("~/.cache/webm-to-mp4/priority.txt")
 ID = re.compile(r"\s*\[[\w-]{11}\]$")
 ST_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "syncthing", "config.xml")
 PHONE = os.environ.get("PHONE_NAME", "Xiaomi 15")
@@ -85,6 +86,42 @@ def current():
     return None, 0.0
 
 
+def read_prio(cur=None):
+    if not os.path.exists(PRIO_FILE):
+        return []
+    out, seen = [], set()
+    for line in open(PRIO_FILE):
+        rel = line.strip()
+        if not rel or rel in seen:
+            continue
+        p = rel if os.path.isabs(rel) else os.path.join(ROOT, rel)
+        if os.path.isfile(p) and p != cur:
+            seen.add(rel)
+            out.append(rel)
+    return out
+
+
+def update_prio(action, rel):
+    cur, _ = current()
+    prio = read_prio(cur)
+    if action == "del":
+        prio = [x for x in prio if x != rel]
+    else:
+        full = os.path.realpath(os.path.join(ROOT, rel))
+        if not full.startswith(os.path.realpath(ROOT) + os.sep) or not os.path.isfile(full) or not full.endswith(".webm"):
+            return prio
+        if action == "top":
+            prio = [rel] + [x for x in prio if x != rel]
+        elif action == "add" and rel not in prio:
+            prio.append(rel)
+    os.makedirs(os.path.dirname(PRIO_FILE), exist_ok=True)
+    tmp = PRIO_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(prio) + ("\n" if prio else ""))
+    os.replace(tmp, PRIO_FILE)
+    return prio
+
+
 def status():
     done, todo = {}, {}
     for d, ds, fs in os.walk(ROOT):
@@ -94,18 +131,22 @@ def status():
             if f.startswith("() ") and f.endswith(".mp4"):
                 done.setdefault(folder, []).append(ID.sub("", f[3:-4]))
             elif f.endswith(".webm"):
-                todo.setdefault(folder, []).append((ID.sub("", f[:-5]), os.path.join(d, f)))
+                full = os.path.join(d, f)
+                todo.setdefault(folder, []).append((ID.sub("", f[:-5]), full, os.path.relpath(full, ROOT)))
     cur, frac = current()
+    prio = read_prio(cur)
+    prio_idx = {r: i + 1 for i, r in enumerate(prio)}
     folders = []
     for folder in sorted(set(done) | set(todo)):
         items = [{"t": t, "s": "ok"} for t in sorted(done.get(folder, []))]
-        items += [{"t": t, "s": "cur" if p == cur else "open"} for t, p in sorted(todo.get(folder, []))]
+        items += [{"t": t, "s": "cur" if p == cur else "open", "r": r, "q": prio_idx.get(r)} for t, p, r in sorted(todo.get(folder, []))]
         folders.append({"name": folder, "items": items})
     return {
         "done": sum(map(len, done.values())),
         "total": sum(map(len, done.values())) + sum(map(len, todo.values())),
         "current": ID.sub("", os.path.basename(cur)[:-5]) if cur else None,
         "frac": round(frac, 4),
+        "prio": [{"r": r, "t": ID.sub("", os.path.basename(r)[:-5])} for r in prio],
         "folders": folders,
     }
 
@@ -118,10 +159,15 @@ body{margin:0;padding:20px;background:#0a0a0c;color:#f2f2f4;font:15px system-ui,
 .bar div{height:100%;border-radius:5px;background:#3ecf6e;transition:width .8s}
 .card{background:#131316;border-radius:14px;padding:16px;margin:18px 0}
 .card .bar div{background:#f0a020} h3{margin:20px 0 6px;font-size:15px} h3 span{color:#8a8a93;font-weight:400}
-ul{list-style:none;padding:0;margin:0} li{padding:3px 0} .ok{color:#3ecf6e} .open{color:#8a8a93} .cur{color:#f0a020;font-weight:600}
+ul{list-style:none;padding:0;margin:0} li{padding:3px 0;display:flex;align-items:center;gap:8px}
+li span.t{flex:1;min-width:0} .ok{color:#3ecf6e} .open{color:#8a8a93} .cur{color:#f0a020;font-weight:600}
+button.q{background:#1d1d24;color:#d0d0d8;border:1px solid #2c2c36;border-radius:6px;padding:1px 7px;font-size:12px;cursor:pointer;flex-shrink:0}
+button.q:hover{background:#2a2a35;color:#fff} .badge{color:#3ecf6e;font-size:12px;font-weight:600;flex-shrink:0}
 </style></head><body><div class=big id=head></div><div class=bar><div id=all></div></div><div class=sub>geschaute Videos werden übersprungen</div>
-<div class=card id=card></div><div id=list></div><script>
-const esc=s=>s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'})[c]);let last=null;
+<div class=card id=card></div><div class=card id=queue style="display:none"></div><div id=list></div><script>
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));let last=null;
+document.addEventListener('click',e=>{const b=e.target.closest('button[data-a]');if(b)prio(b.dataset.a,b.dataset.r)});
+async function prio(action,rel){await fetch('prio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,rel})});tick()}
 async function tick(){const s=await (await fetch('status')).json();
 head.textContent=`${s.done} von ${s.total} umgewandelt`;all.style.width=(100*s.done/Math.max(1,s.total))+'%';
 let eta='';if(s.current&&last&&last.name===s.current&&s.frac>last.frac){const r=(s.frac-last.frac)/((Date.now()-last.t)/1000);
@@ -129,8 +175,14 @@ eta=` · noch ca. ${Math.ceil((1-s.frac)/r/60)} min`}
 if(!last||last.name!==s.current||s.frac<last.frac)last={name:s.current,frac:s.frac,t:Date.now()};
 card.innerHTML=s.current?`<div class=sub>Läuft gerade · ${Math.round(s.frac*100)} %${eta}</div><div style="margin-top:4px">${esc(s.current)}</div><div class=bar><div style="width:${s.frac*100}%"></div></div>`
 :'<div class=sub>Umwandlung läuft gerade nicht</div>';
+if(s.prio&&s.prio.length){queue.style.display='';queue.innerHTML='<div class=sub style="margin-bottom:8px">Als Nächstes (Warteschlange)</div><ul>'+
+s.prio.map((p,i)=>`<li><span class=badge>#${i+1}</span><span class=t>${esc(p.t)}</span>`+
+(i?`<button class=q title="Ganz nach oben" data-a="top" data-r="${esc(p.r)}">↑</button>`:'')+
+`<button class=q title="Aus Warteschlange entfernen" data-a="del" data-r="${esc(p.r)}">×</button></li>`).join('')+'</ul>'}else{queue.style.display='none'}
 list.innerHTML=s.folders.map(f=>`<h3>${esc(f.name)} <span>${f.items.filter(i=>i.s==='ok').length}/${f.items.length}</span></h3><ul>`+
-f.items.map(i=>`<li class=${i.s}>${{ok:'✓',cur:'⟳',open:'○'}[i.s]} ${esc(i.t)}</li>`).join('')+'</ul>').join('')}
+f.items.map(i=>{const btn=i.s==='open'?(i.q?`<span class=badge>#${i.q}</span><button class=q title="Ganz nach oben" data-a="top" data-r="${esc(i.r)}">↑</button>`
+:`<button class=q title="In Warteschlange" data-a="add" data-r="${esc(i.r)}">+ Queue</button>`):'';
+return `<li class=${i.s}><span class=t>${{ok:'✓',cur:'⟳',open:'○'}[i.s]} ${esc(i.t)}</span>${btn}</li>`}).join('')+'</ul>').join('')}
 tick();setInterval(tick,3000)</script></body></html>"""
 
 
@@ -145,6 +197,19 @@ class H(BaseHTTPRequestHandler):
         data = body.encode()
         self.send_response(200)
         self.send_header("Content-Type", ctype + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        if not self.path.startswith("/prio"):
+            self.send_error(404); return
+        n = int(self.headers.get("Content-Length", 0))
+        req = json.loads(self.rfile.read(n) or b"{}")
+        prio = update_prio(req.get("action", "add"), req.get("rel", ""))
+        data = json.dumps({"prio": prio}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
