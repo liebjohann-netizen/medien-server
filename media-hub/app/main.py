@@ -109,7 +109,7 @@ FOLDER_META = [
 DEFAULT_HUB_SETTINGS: Dict[str, Any] = {
     "youtube_retention_days": 0,
     "youtube_trash_days": 7,
-    "youtube_protected_folders": ["Serien", "Mediathek", "Musik"],
+    "youtube_protected_folders": ["Serien", "Mediathek", "Musik", "YouTube Audio"],
     "cleanup_interval_hours": 6,
     "auto_delete_orphan_sidecars": True,
     "auto_sort_enabled": True,
@@ -333,7 +333,7 @@ async def _background_loop() -> None:
                 pass
             last_cleanup = now
 
-        if cfg.get("auto_sort_enabled", True) and (now - last_sort >= 900):
+        if cfg.get("auto_sort_enabled", True) and (now - last_sort >= 120):
             try:
                 await asyncio.to_thread(_run_auto_sort_sync, 30)
             except Exception:
@@ -464,6 +464,9 @@ def _collect_local_state_sync() -> Dict[str, Any]:
     mediathek_bytes, _, mediathek_items = _scan_dir(
         MEDIA_ROOT / "YouTube" / "Mediathek", skip_hidden=True, item_exts=sorter.VIDEO_EXTS
     )
+    yt_audio_bytes, _, yt_audio_items = _scan_dir(
+        MEDIA_ROOT / "YouTube" / sorter.YOUTUBE_AUDIO_CATEGORY, skip_hidden=True, item_exts=AUDIO_EXTS
+    )
 
     disk_free = 0
     disk_total = 0
@@ -564,6 +567,7 @@ def _collect_local_state_sync() -> Dict[str, Any]:
             "youtube_trash": {"bytes": trash_bytes, "files": trash_files},
             "syncthing_versions": {"bytes": stversions_bytes, "files": stversions_files},
             "mediathek": {"bytes": mediathek_bytes, "items": mediathek_items},
+            "youtube_audio": {"bytes": yt_audio_bytes, "items": yt_audio_items},
             "disk_free_bytes": disk_free,
             "disk_total_bytes": disk_total,
         },
@@ -806,11 +810,24 @@ async def metube_add(payload: MeTubeAddPayload):
     folder = Path(payload.folder).name.strip() if payload.folder.strip() else ""
     if folder.startswith("."):
         folder = ""
-    body: Dict[str, Any] = {
-        "url": url,
-        "quality": "best",
-        "format": "mp3" if payload.audio_only else "any",
-    }
+    if payload.audio_only:
+        if not folder:
+            folder = sorter.YOUTUBE_AUDIO_CATEGORY
+        body: Dict[str, Any] = {
+            "url": url,
+            "download_type": "audio",
+            "format": "m4a",
+            "quality": "best",
+            "audio_tags": "with_cover",
+        }
+    else:
+        body = {
+            "url": url,
+            "download_type": "video",
+            "codec": "auto",
+            "format": "any",
+            "quality": "best",
+        }
     if folder:
         body["folder"] = folder
     async with httpx.AsyncClient(timeout=15.0) as client:

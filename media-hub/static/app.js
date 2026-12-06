@@ -452,6 +452,7 @@
 
     const spCount = om.southpark?.local_count || 0;
     const medCount = storage.mediathek?.items || 0;
+    const ytAudioCount = storage.youtube_audio?.items || 0;
     const bk = om.books || {};
 
     for (const f of folders) {
@@ -467,6 +468,7 @@
 
       const subParts = [`${f.items} ${f.unit || ""}`.trim()];
       if (f.id === "YouTube") {
+        if (ytAudioCount > 0) subParts.push(`${ytAudioCount} YouTube Audio`);
         if (medCount > 0) subParts.push(`${medCount} Mediathek`);
         if (spCount > 0) subParts.push(`${spCount} South Park`);
       } else if (f.id === "Podcasts" && audio && audio.tracked_count > 0) {
@@ -939,12 +941,13 @@
     const folder = sel !== "auto" && sel !== "Hoerbuecher" && sel !== "Podcasts" ? sel : "";
     btn.disabled = true;
     try {
-      await api("/api/metube/add", {
+      const res = await api("/api/metube/add", {
         method: "POST",
         body: JSON.stringify({ url, folder, audio_only: quickAudioOnly }),
       });
       input.value = "";
-      toast(folder ? `Download gestartet → ${folder}` : "Download in MeTube gestartet.");
+      const targetFolder = res?.folder || folder;
+      toast(targetFolder ? `Download gestartet → ${targetFolder}` : "Download in MeTube gestartet.");
       loadOverview(true);
     } catch (err) {
       toast(err.message, "err");

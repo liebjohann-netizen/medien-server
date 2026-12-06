@@ -42,6 +42,8 @@ BOOK_GENRES = {
 }
 
 VIDEO_EXTS = {".webm", ".mp4", ".mkv", ".m4v", ".mov"}
+AUDIO_EXTS = {".mp3", ".m4a", ".m4b", ".opus", ".ogg", ".flac", ".wav", ".aac"}
+YOUTUBE_AUDIO_CATEGORY = "YouTube Audio"
 BOOK_EXTS = {".epub", ".pdf"}
 MIN_FILE_AGE_SECS = 30  # avoid touching files still being written by MeTube
 
@@ -265,29 +267,49 @@ def sort_new_youtube_videos() -> int:
 
     now = time.time()
     moved = 0
+    media_exts = VIDEO_EXTS | AUDIO_EXTS
 
     for f in sorted(YOUTUBE_DIR.iterdir()):
         if not f.is_file() or f.name.startswith(".") or ".syncthing." in f.name:
             continue
-        if f.suffix.lower() not in VIDEO_EXTS:
+        ext_low = f.suffix.lower()
+        if ext_low not in media_exts:
             continue
         if now - f.stat().st_mtime < MIN_FILE_AGE_SECS:
             continue
 
         stem = f.stem
-        category = classify_video(stem)
+        is_audio = ext_low in AUDIO_EXTS
+        category = YOUTUBE_AUDIO_CATEGORY if is_audio else classify_video(stem)
         target_dir = YOUTUBE_DIR / category
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        # Move video + matching sidecar files (.jpg, .webp, .png, .nfo)
-        for ext in [f.suffix, ".jpg", ".jpeg", ".webp", ".png", ".nfo"]:
+        # Move main media file
+        dst_main = target_dir / f.name
+        try:
+            os.rename(f, dst_main)
+        except OSError:
+            shutil.move(str(f), str(dst_main))
+
+        # Check if another video/audio with the same stem remains in root
+        sibling_remains = any(
+            (YOUTUBE_DIR / f"{stem}{other_ext}").exists()
+            for other_ext in media_exts
+            if other_ext != ext_low
+        )
+
+        # Move (or copy if another format with same stem remains) sidecar files
+        for ext in [".jpg", ".jpeg", ".webp", ".png", ".nfo"]:
             src = YOUTUBE_DIR / f"{stem}{ext}"
             if src.exists() and src.is_file():
                 dst = target_dir / src.name
-                try:
-                    os.rename(src, dst)
-                except OSError:
-                    shutil.move(str(src), str(dst))
+                if sibling_remains:
+                    shutil.copy2(str(src), str(dst))
+                else:
+                    try:
+                        os.rename(src, dst)
+                    except OSError:
+                        shutil.move(str(src), str(dst))
 
         # Update poster path inside .nfo for Jellyfin if present
         nfo_dst = target_dir / f"{stem}.nfo"
@@ -302,7 +324,8 @@ def sort_new_youtube_videos() -> int:
                 pass
 
         moved += 1
-        print(f"Sorted video -> {category}/{f.name}")
+        kind_label = "audio" if is_audio else "video"
+        print(f"Sorted {kind_label} -> {category}/{f.name}")
 
     return moved
 

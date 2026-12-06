@@ -50,6 +50,8 @@ VIDEO_CATEGORIES = [
 ]
 
 VIDEO_EXTS = {".webm", ".mp4", ".mkv", ".m4v", ".mov"}
+AUDIO_EXTS = {".mp3", ".m4a", ".m4b", ".opus", ".ogg", ".flac", ".wav", ".aac"}
+YOUTUBE_AUDIO_CATEGORY = "YouTube Audio"
 BOOK_EXTS = {".epub", ".pdf"}
 SIDECAR_EXTS = {".jpg", ".jpeg", ".webp", ".png", ".nfo"}
 ORPHAN_CLEAN_EXTS = {".jpg", ".jpeg", ".webp", ".nfo"}
@@ -262,11 +264,13 @@ def sort_new_youtube_videos(media_root: Path, min_age_secs: int = 30) -> int:
 
     now = time.time()
     moved = 0
+    media_exts = VIDEO_EXTS | AUDIO_EXTS
 
     for f in sorted(yt_dir.iterdir()):
         if not f.is_file() or f.name.startswith(".") or ".syncthing." in f.name:
             continue
-        if f.suffix.lower() not in VIDEO_EXTS:
+        ext_low = f.suffix.lower()
+        if ext_low not in media_exts:
             continue
         try:
             if min_age_secs > 0 and now - f.stat().st_mtime < min_age_secs:
@@ -275,18 +279,33 @@ def sort_new_youtube_videos(media_root: Path, min_age_secs: int = 30) -> int:
             continue
 
         stem = f.stem
-        category = classify_video(stem)
+        category = YOUTUBE_AUDIO_CATEGORY if ext_low in AUDIO_EXTS else classify_video(stem)
         target_dir = yt_dir / category
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        for ext in [f.suffix, ".jpg", ".jpeg", ".webp", ".png", ".nfo"]:
+        dst_main = target_dir / f.name
+        try:
+            os.replace(f, dst_main)
+        except OSError:
+            shutil.move(str(f), str(dst_main))
+
+        sibling_remains = any(
+            (yt_dir / f"{stem}{other_ext}").exists()
+            for other_ext in media_exts
+            if other_ext != ext_low
+        )
+
+        for ext in [".jpg", ".jpeg", ".webp", ".png", ".nfo"]:
             src = yt_dir / f"{stem}{ext}"
             if src.exists() and src.is_file():
                 dst = target_dir / src.name
-                try:
-                    os.replace(src, dst)
-                except OSError:
-                    shutil.move(str(src), str(dst))
+                if sibling_remains:
+                    shutil.copy2(str(src), str(dst))
+                else:
+                    try:
+                        os.replace(src, dst)
+                    except OSError:
+                        shutil.move(str(src), str(dst))
 
         moved += 1
 
@@ -296,9 +315,10 @@ def sort_new_youtube_videos(media_root: Path, min_age_secs: int = 30) -> int:
 def count_unsorted(media_root: Path) -> Dict[str, int]:
     loose_videos = 0
     yt_dir = media_root / "YouTube"
+    media_exts = VIDEO_EXTS | AUDIO_EXTS
     if yt_dir.exists():
         for f in yt_dir.iterdir():
-            if f.is_file() and not f.name.startswith(".") and ".syncthing." not in f.name and f.suffix.lower() in VIDEO_EXTS:
+            if f.is_file() and not f.name.startswith(".") and ".syncthing." not in f.name and f.suffix.lower() in media_exts:
                 loose_videos += 1
 
     loose_books = 0
@@ -322,22 +342,23 @@ def find_orphan_sidecars(media_root: Path) -> List[Path]:
     if not yt_dir.exists():
         return orphans
 
+    media_exts = VIDEO_EXTS | AUDIO_EXTS
     for root, dirs, files in os.walk(yt_dir):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         root_path = Path(root)
-        video_stems = set()
+        media_stems = set()
         candidates: List[Path] = []
         for fn in files:
             if fn.startswith(".") or ".syncthing." in fn:
                 continue
             p = root_path / fn
             ext = p.suffix.lower()
-            if ext in VIDEO_EXTS:
-                video_stems.add(p.stem)
+            if ext in media_exts:
+                media_stems.add(p.stem)
             elif ext in ORPHAN_CLEAN_EXTS and fn.lower() not in ("cover.jpg", "folder.jpg", "poster.jpg"):
                 candidates.append(p)
         for c in candidates:
-            if c.stem not in video_stems:
+            if c.stem not in media_stems:
                 orphans.append(c)
     return orphans
 
@@ -361,7 +382,7 @@ def list_video_folders(media_root: Path) -> List[str]:
     found = set()
     if yt_dir.exists():
         for entry in yt_dir.iterdir():
-            if entry.is_dir() and not entry.name.startswith("."):
+            if entry.is_dir() and not entry.name.startswith(".") and entry.name != YOUTUBE_AUDIO_CATEGORY:
                 found.add(entry.name)
     ordered = [c for c in VIDEO_CATEGORIES if c in found]
     extras = sorted(found - set(ordered))

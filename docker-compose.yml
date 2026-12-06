@@ -18,9 +18,9 @@ services:
       # YouTube-Vorschaubild als <Titel>.jpg neben das Video legen + Schutz vor YouTube-Sperren:
       # vor jedem Download 50–70 Min. Pause (≈ 3 Videos pro 3 Std.). Gesperrte Downloads reiht
       # scripts/download-guard.py nach einer Abkühlzeit wieder ein.
-      # H.264 + AAC als MP4 bevorzugen: läuft auf iPad/Laptop/TV hardwarebeschleunigt und
-      # springt beim WLAN-Streamen sofort (AV1/WebM war dort quälend langsam).
-      - 'YTDL_OPTIONS={"format_sort":["vcodec:h264","acodec:m4a"],"merge_output_format":"mp4","writethumbnail":true,"sleep_interval":3000,"max_sleep_interval":4200,"sleep_interval_requests":2,"postprocessors":[{"key":"FFmpegThumbnailsConvertor","format":"jpg","when":"before_dl"}]}'
+      # H.264 + AAC als MP4 (und M4A für Audio) bevorzugen: läuft auf iPad/Laptop/TV
+      # hardwarebeschleunigt und springt beim WLAN-Streamen sofort (AV1/WebM war dort quälend langsam).
+      - 'YTDL_OPTIONS={"format_sort":["vcodec:h264","acodec:m4a","ext:mp4:m4a"],"merge_output_format":"mp4","writethumbnail":true,"sleep_interval":3000,"max_sleep_interval":4200,"sleep_interval_requests":2,"postprocessors":[{"key":"FFmpegThumbnailsConvertor","format":"jpg","when":"before_dl"}]}'
     ports:
       - "127.0.0.1:8081:8081"
     restart: unless-stopped
