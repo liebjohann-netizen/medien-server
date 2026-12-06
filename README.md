@@ -38,5 +38,8 @@ python3 scripts/starter-books.py                 # Alle 202 Klassiker (DE + EN) 
 - `.stignore`-Vorlagen aus `scripts/stignore/` nach `~/Medien/<Ordner>/.stignore` kopieren.
 - Alle Ordner (inkl. Bücher): „Senden & Empfangen“ + Dateiversionierung „Papierkorb“ (7 Tage) auf dem Server.
 
+## Rechtliches
+Nur für den privaten Gebrauch und nur für Inhalte, die du herunterladen darfst. Gemeinfreie Bücher (Project Gutenberg), öffentliche Podcast-Feeds und die Mediatheken von ARD, ZDF und Co. sind unproblematisch. Beim Herunterladen von YouTube gelten dessen Nutzungsbedingungen. Dafür bist du selbst verantwortlich. Heruntergeladene Medien nicht weitergeben.
+
 ## Mitmachen
 Ideen, Issues und Pull Requests sind willkommen. Lizenz: MIT.
