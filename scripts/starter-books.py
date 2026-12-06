@@ -313,7 +313,7 @@ def main() -> None:
                 target_dir.rmdir()
             except OSError:
                 pass
-        time.sleep(0.35)
+        time.sleep(2)  # Gutenberg-Robot-Policy: höchstens alle 2 s automatisiert laden
 
     print(f"\nFertig: {downloaded} geladen, {skipped} bereits vorhanden.")
     sort_script = Path(__file__).resolve().parent / "auto-sort-media.py"
