@@ -7,3 +7,7 @@ media-hub/state/
 offline-tube/
 metube-companion/
 .env
+
+# Private Add-ons (nicht öffentlich)
+scripts/southpark-refill.py
+scripts/systemd/southpark-refill.*
