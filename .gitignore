@@ -1,0 +1,8 @@
+data/
+audio-swipe/state/
+book-swipe/state/
+media-hub/state/
+**/__pycache__/
+offline-tube/
+metube-companion/
+.env

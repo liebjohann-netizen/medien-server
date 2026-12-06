@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube Swipe",
+  "version": "1.0",
+  "description": "YouTube-Empfehlungen wegswipen; rechts = in MeTube runterladen.",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1:8081/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{
+    "matches": ["https://www.youtube.com/*"],
+    "js": ["content.js"],
+    "css": ["swipe.css"]
+  }]
+}

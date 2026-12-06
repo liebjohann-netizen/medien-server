@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BookSwipe · Kostenlose E-Books</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">📚</div>
+        <div>
+          <div class="brand-title">BookSwipe</div>
+          <div class="brand-sub">65.000+ freie EPUB-Bücher (DE &amp; EN) → direkt auf dein Handy</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="swipe" role="tab">Swipen</button>
+        <button class="nav-tab" data-tab="books" role="tab">
+          Geladen <span class="badge" id="booksBadge">0</span>
+        </button>
+      </nav>
+
+      <div class="topbar-right">
+        <span class="kavita-pill" id="libraryPill">
+          <span class="dot"></span>
+          <span id="libraryPillText">~/Medien/Buecher</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- TAB: SWIPE -->
+    <main class="tab-panel active" id="tab-swipe">
+      <div class="filters-bar">
+        <div class="filter-group" id="langFilters">
+          <button class="chip active" data-val="all">DE + EN</button>
+          <button class="chip" data-val="de">Deutsch</button>
+          <button class="chip" data-val="en">Englisch</button>
+        </div>
+
+        <div class="filter-group" id="genreFilters">
+          <button class="chip active" data-val="all">Alle Genres</button>
+          <button class="chip" data-val="scifi">Sci-Fi</button>
+          <button class="chip" data-val="krimi">Krimi</button>
+          <button class="chip" data-val="fantasy">Fantasy</button>
+          <button class="chip" data-val="horror">Horror</button>
+          <button class="chip" data-val="abenteuer">Abenteuer</button>
+          <button class="chip" data-val="philosophie">Philosophie</button>
+          <button class="chip" data-val="geschichte">Geschichte</button>
+          <button class="chip" data-val="psychologie">Psychologie</button>
+        </div>
+
+        <div class="search-row">
+          <form class="search-form" id="searchForm">
+            <input type="search" id="searchInput" placeholder="Titel oder Autor suchen (z. B. Kafka, Jules Verne, Dostoevsky…)" />
+            <button type="submit" class="btn secondary">Suchen</button>
+          </form>
+          <button type="button" class="btn ghost" id="btnResetLeft" title="Verworfene Bücher wieder anzeigen">↺ Verworfene zurücksetzen</button>
+        </div>
+        <div class="owned-hint" id="ownedHint">Bereits vorhandene Bücher in ~/Medien/Buecher werden automatisch übersprungen.</div>
+      </div>
+
+      <div class="swipe-stage">
+        <div class="deck-area" id="deckArea">
+          <div class="card-skeleton">Suche freie EPUB-Bücher (überspringe bereits vorhandene)…</div>
+        </div>
+
+        <div class="swipe-controls">
+          <button class="ctrl-btn small" id="btnUndo" title="Letzten Links-Swipe rückgängig (Z)">↶</button>
+          <button class="ctrl-btn nope" id="btnLeft" title="Überspringen (←)">
+            <span>✕</span>
+            <small>Weg</small>
+          </button>
+          <button class="ctrl-btn like" id="btnRight" title="EPUB direkt laden (→)">
+            <span>♥</span>
+            <small>Laden</small>
+          </button>
+        </div>
+
+        <div class="hotkey-hint">
+          Tastatur: <kbd>←</kbd> Weg · <kbd>→</kbd> EPUB laden · <kbd>Z</kbd> Zurück
+        </div>
+      </div>
+    </main>
+
+    <!-- TAB: DOWNLOADED BOOKS -->
+    <main class="tab-panel" id="tab-books">
+      <div class="panel-header">
+        <div>
+          <h2>Über BookSwipe geladene Bücher</h2>
+          <p class="muted">Liegen direkt als EPUB in <code>~/Medien/Buecher</code> → automatisch sortiert &amp; per Syncthing in OfflineMedia.</p>
+        </div>
+      </div>
+      <div class="books-list" id="booksList"></div>
+    </main>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

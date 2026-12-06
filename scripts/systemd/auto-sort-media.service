@@ -1,0 +1,6 @@
+[Unit]
+Description=Auto-sort new books and YouTube videos into thematic folders
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/medien-server/scripts/auto-sort-media.py

@@ -1,0 +1,11 @@
+# Interne MeTube- & Jellyfin-Dateien nicht aufs Handy synchronisieren
+.tmp
+.metube
+.downloaded-ids.txt
+.watched-ids.json
+.southpark-queue.json
+*.trickplay
+*.nfo
+.trash
+*.part
+*.ytdl

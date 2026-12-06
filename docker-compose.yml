@@ -1,0 +1,99 @@
+# Umzug auf einen neuen Server: diesen Ordner + ~/Medien rüberkopieren, dann `docker compose up -d`.
+services:
+  metube: # YouTube-Downloader (yt-dlp) → http://localhost:8081
+    image: ghcr.io/alexta69/metube:latest
+    volumes:
+      - ${HOME}/Medien/YouTube:/downloads
+    environment:
+      - DOWNLOAD_DIR=/downloads
+      - OUTPUT_TEMPLATE=%(title)s [%(id)s].%(ext)s
+      - TEMP_DIR=/downloads/.tmp
+      - DELETE_FILE_ON_TRASHCAN=ask
+      - MAX_CONCURRENT_DOWNLOADS=1
+      - YTDL_OPTIONS_PRESETS={"text":{"ignoreerrors":true}}
+      - YTDL_NIGHTLY_UPDATE_TIME=04:00
+      - TZ=Europe/Berlin
+      - PUID=1000
+      - PGID=1000
+      # YouTube-Vorschaubild als <Titel>.jpg neben das Video legen + schonende Pausen zwischen Downloads
+      - 'YTDL_OPTIONS={"writethumbnail":true,"sleep_interval":15,"max_sleep_interval":35,"sleep_interval_requests":2,"postprocessors":[{"key":"FFmpegThumbnailsConvertor","format":"jpg","when":"before_dl"}]}'
+    ports:
+      - "127.0.0.1:8081:8081"
+    restart: unless-stopped
+
+  companion: # MeTube Companion (UI + Extension-Backend) → http://localhost:8082
+    image: ghcr.io/falkloewert/metube-companion:latest
+    restart: unless-stopped
+    user: "1000:1000"
+    depends_on:
+      - metube
+    environment:
+      - METUBE_URL=http://metube:8081
+      - RETENTION_DAYS=0
+      - TRASH_DAYS=7
+      - COMPANION_HOSTS=${COMPANION_HOSTS:-} # deine Tailscale-Domain, z. B. .tailXXXX.ts.net (in .env)
+    ports:
+      - "127.0.0.1:8082:8080"
+    volumes:
+      - ${HOME}/Medien/YouTube:/downloads
+
+  audio-swipe: # Hörspiel-, Podcast- & Hörbuch-Swipe → direkt in ~/Medien → http://localhost:8083
+    build: ./audio-swipe
+    user: "1000:1000"
+    ports:
+      - "127.0.0.1:8083:8083"
+    volumes:
+      - ./audio-swipe/state:/data
+      - ${HOME}/Medien/Podcasts:/podcasts
+      - ${HOME}/Medien/Hoerbuecher:/audiobooks
+    environment:
+      - TZ=Europe/Berlin
+      - WORKER_INTERVAL_MINUTES=10
+    restart: unless-stopped
+
+  book-swipe: # Kostenlose E-Books swipen (DE & EN) → direkt in ~/Medien/Buecher → http://localhost:8084
+    build: ./book-swipe
+    user: "1000:1000"
+    ports:
+      - "127.0.0.1:8084:8084"
+    volumes:
+      - ./book-swipe/state:/data
+      - ${HOME}/Medien/Buecher:/books
+    environment:
+      - TZ=Europe/Berlin
+    restart: unless-stopped
+
+  media-hub: # Zentrales Medien-Cockpit → http://localhost:8080
+    build: ./media-hub
+    user: "1000:1000"
+    depends_on:
+      - audio-swipe
+      - book-swipe
+      - companion
+      - syncthing
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./media-hub/state:/data
+      - ${HOME}/Medien:/medien
+    environment:
+      - TZ=Europe/Berlin
+      - AUDIO_SWIPE_URL=http://audio-swipe:8083
+    restart: unless-stopped
+
+  syncthing: # Automatischer Datei-Sync zum Handy (OfflineMedia) → http://localhost:8384
+    image: syncthing/syncthing:latest
+    hostname: laptop
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Berlin
+    volumes:
+      - ./data/syncthing:/var/syncthing/config
+      - ${HOME}/Medien:/var/syncthing/Medien
+    ports:
+      - "127.0.0.1:8384:8384"   # Web-UI (nur lokal)
+      - "22000:22000/tcp"       # Sync-Protokoll (TCP)
+      - "22000:22000/udp"       # Sync-Protokoll (QUIC/UDP)
+      - "21027:21027/udp"       # Lokale Geräteerkennung im WLAN
+    restart: unless-stopped

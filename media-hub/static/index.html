@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mein Medien-Cockpit</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="hub-shell">
+    <header class="hub-header">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">⚡</div>
+        <div>
+          <h1>Mein Medien-Cockpit</h1>
+          <div class="subtitle" id="summaryLine">Lade Dienste &amp; Speicher…</div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button class="btn ghost" id="btnRefresh" type="button">↻ Aktualisieren</button>
+      </div>
+    </header>
+
+    <!-- SECTION 1: APPS & SYNC -->
+    <section class="hub-section">
+      <div class="section-head">
+        <h2>Deine Medien-Apps</h2>
+        <span class="section-hint">Laden → Syncthing → OfflineMedia-App</span>
+      </div>
+      <div class="tiles-grid tiles-4" id="appTiles"></div>
+    </section>
+
+    <!-- SECTION 2: AUTOMATISIERUNG & AUFRÄUMEN -->
+    <section class="hub-section">
+      <div class="section-head">
+        <h2>Automatisierung &amp; Aufräumen</h2>
+        <span class="section-hint">Nachladen &amp; Speicher-Regeln</span>
+      </div>
+      <div class="controls-grid">
+        <!-- AUDIO SWIPE CONTROLS -->
+        <div class="control-card">
+          <div class="control-head">
+            <div>
+              <h3>🎧 Hörspiele &amp; Podcasts (AudioSwipe)</h3>
+              <p class="muted" id="audioStatusLine">Status wird geprüft…</p>
+            </div>
+            <button class="btn secondary sm" id="btnRunAudioWorker" type="button">▶ Jetzt prüfen</button>
+          </div>
+          <form id="audioSettingsForm" class="control-form">
+            <div class="row-2">
+              <label class="field checkbox-field">
+                <input type="checkbox" id="audioAutoNext" checked />
+                <span><strong>Auto-Next</strong> (nächsten Teil nachladen)</span>
+              </label>
+              <label class="field inline-num">
+                <span>Vorausladen:</span>
+                <input type="number" id="audioKeepAhead" min="1" max="10" value="2" />
+              </label>
+            </div>
+            <p class="muted">Sobald du eine Folge in OfflineMedia fertig hörst &amp; löschst, synct Syncthing das zurück und AudioSwipe lädt automatisch den nächsten Teil.</p>
+            <div class="card-footer">
+              <button type="submit" class="btn primary sm">Speichern</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- YOUTUBE CONTROLS -->
+        <div class="control-card">
+          <div class="control-head">
+            <div>
+              <h3>⬇️ YouTube Downloads</h3>
+              <p class="muted" id="ytTrashLine">Papierkorb wird geprüft…</p>
+            </div>
+            <button class="btn secondary sm" id="btnRunYtCleanup" type="button">▶ Jetzt aufräumen</button>
+          </div>
+          <form id="ytSettingsForm" class="control-form">
+            <label class="field">
+              <span>Alte Videos in den Papierkorb verschieben nach (Tagen)</span>
+              <div class="input-row">
+                <input type="number" id="ytRetentionDays" min="0" max="365" value="0" />
+                <span class="field-hint"><code>0</code> = aus (behalten)</span>
+              </div>
+            </label>
+            <label class="field">
+              <span>Papierkorb endgültig leeren nach (Tagen)</span>
+              <div class="input-row">
+                <input type="number" id="ytTrashDays" min="0" max="365" value="7" />
+                <span class="field-hint"><code>0</code> = sofort endgültig</span>
+              </div>
+            </label>
+            <div class="card-footer">
+              <button type="submit" class="btn primary sm">Speichern</button>
+              <button type="button" class="btn danger-ghost sm" id="btnEmptyTrash">🗑 Papierkorb leeren</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: SPEICHER-ÜBERBLICK -->
+    <section class="hub-section">
+      <div class="storage-card">
+        <div class="storage-head">
+          <div>
+            <h3>Speicherplatz in <code>~/Medien</code></h3>
+            <p class="muted" id="diskLine">Berechne…</p>
+          </div>
+          <div class="storage-total" id="mediaTotalLabel">–</div>
+        </div>
+        <div class="storage-bar" id="storageBar"></div>
+        <div class="storage-legend" id="storageLegend"></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

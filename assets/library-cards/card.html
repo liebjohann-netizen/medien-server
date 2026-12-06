@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+  html,body{margin:0;width:1280px;height:720px;overflow:hidden;font-family:Inter,sans-serif}
+  .c{position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:space-between;padding:0 110px;box-sizing:border-box;color:#fff;background:var(--bg)}
+  .c::before{content:"";position:absolute;inset:0;background:radial-gradient(circle at 78% 50%,var(--glow) 0,transparent 55%)}
+  .c::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 60%,rgba(0,0,0,.35))}
+  .t{position:relative;z-index:1}
+  h1{margin:0;font-weight:900;font-size:150px;letter-spacing:-6px;line-height:.9}
+  p{margin:22px 0 0;font-weight:500;font-size:34px;opacity:.65;letter-spacing:.5px}
+  svg{position:relative;z-index:1;width:330px;height:330px;filter:drop-shadow(0 20px 40px rgba(0,0,0,.45))}
+</style></head><body>
+<div class="c" id="c"><div class="t"><h1 id="h"></h1><p id="p"></p></div><span id="i"></span></div>
+<script>
+const cards={
+  filme:{h:"Filme",p:"Kino für zu Hause",bg:"linear-gradient(135deg,#1a0a0c,#3d0f16 55%,#12070a)",glow:"rgba(230,57,70,.45)",
+    i:`<svg viewBox="0 0 64 64"><rect x="6" y="24" width="52" height="34" rx="4" fill="#fff"/><path d="M6 14l50-8 2 12-50 8z" fill="#e63946"/><path d="M14 13l6 10M26 11l6 10M38 9l6 10" stroke="#fff" stroke-width="3"/><path d="M27 33v16l13-8z" fill="#3d0f16"/></svg>`},
+  serien:{h:"Serien",p:"Staffel für Staffel",bg:"linear-gradient(135deg,#070b1f,#122a63 55%,#060918)",glow:"rgba(76,141,255,.45)",
+    i:`<svg viewBox="0 0 64 64"><path d="M24 8l8 8 8-8" stroke="#fff" stroke-width="3.5" fill="none" stroke-linecap="round"/><rect x="5" y="16" width="54" height="38" rx="6" fill="#fff"/><rect x="11" y="22" width="42" height="26" rx="3" fill="#4c8dff"/><path d="M28 29v12l10-6z" fill="#fff"/><path d="M20 58h24" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/></svg>`},
+  youtube:{h:"YouTube",p:"Gespeichert für später",bg:"linear-gradient(135deg,#0d0d0d,#2a0b0b 55%,#0a0a0a)",glow:"rgba(255,0,0,.4)",
+    i:`<svg viewBox="0 0 64 64"><rect x="2" y="12" width="60" height="42" rx="12" fill="#ff0000"/><path d="M26 23v20l17-10z" fill="#fff"/></svg>`},
+};
+const k=new URLSearchParams(location.search).get("c"),d=cards[k],c=document.getElementById("c");
+c.style.setProperty("--bg",d.bg);c.style.setProperty("--glow",d.glow);
+document.getElementById("h").textContent=d.h;document.getElementById("p").textContent=d.p;document.getElementById("i").outerHTML=d.i;
+</script></body></html>

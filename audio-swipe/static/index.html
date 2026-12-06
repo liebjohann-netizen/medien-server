@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AudioSwipe · Hörspiele, Podcasts &amp; Hörbücher</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">🎧</div>
+        <div>
+          <div class="brand-title">AudioSwipe</div>
+          <div class="brand-sub">Hörspiele · Podcasts · Hörbücher → direkt auf dein Handy</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="swipe" role="tab">Swipen</button>
+        <button class="nav-tab" data-tab="feeds" role="tab">
+          Meine Serien <span class="badge" id="feedsBadge">0</span>
+        </button>
+        <button class="nav-tab" data-tab="activity" role="tab">Aktivität</button>
+        <button class="nav-tab" data-tab="settings" role="tab">Einstellungen</button>
+      </nav>
+
+      <div class="topbar-right">
+        <span class="abs-pill connected" id="folderStatusPill">
+          <span class="dot"></span>
+          <span id="folderStatusText">Bereit…</span>
+        </span>
+      </div>
+    </header>
+
+    <!-- ================= TAB: SWIPE ================= -->
+    <main class="tab-panel active" id="tab-swipe">
+      <div class="filters-bar">
+        <div class="filter-group" id="langFilters">
+          <button class="chip active" data-val="all">DE + EN</button>
+          <button class="chip" data-val="de">Deutsch</button>
+          <button class="chip" data-val="en">Englisch</button>
+        </div>
+
+        <div class="filter-group" id="catFilters">
+          <button class="chip active" data-val="all">Alles</button>
+          <button class="chip" data-val="hoerspiel">Hörspiele</button>
+          <button class="chip" data-val="podcast">Podcasts</button>
+          <button class="chip" data-val="hoerbuch">Hörbücher</button>
+        </div>
+
+        <div class="filter-group" id="genreFilters">
+          <button class="chip active" data-val="all">Alle Genres</button>
+          <button class="chip" data-val="scifi">Sci-Fi</button>
+          <button class="chip" data-val="krimi">Krimi</button>
+          <button class="chip" data-val="fantasy">Fantasy/Horror</button>
+          <button class="chip" data-val="wissen">Wissen</button>
+          <button class="chip" data-val="comedy">Comedy</button>
+          <button class="chip" data-val="tech">Tech</button>
+        </div>
+
+        <div class="search-row">
+          <form class="search-form" id="searchForm">
+            <input type="search" id="searchInput" placeholder="Suche (z. B. Sherlock, Sci-Fi, WDR, Magnus Archives…)" />
+            <button type="submit" class="btn secondary">Suchen</button>
+          </form>
+          <button class="btn ghost" id="openRssModalBtn" type="button">+ RSS-Link</button>
+        </div>
+      </div>
+
+      <div class="swipe-stage">
+        <div class="deck-area" id="deckArea">
+          <div class="card-skeleton" id="deckLoading">Suche Hörspiele, Podcasts &amp; Hörbücher…</div>
+        </div>
+
+        <div class="swipe-controls">
+          <button class="ctrl-btn small" id="btnUndo" title="Letzten Links-Swipe rückgängig (Z)">↶</button>
+          <button class="ctrl-btn nope" id="btnLeft" title="Überspringen (←)">
+            <span>✕</span>
+            <small>Weg</small>
+          </button>
+          <button class="ctrl-btn latest" id="btnUp" title="Neueste Folge laden (↑)">
+            <span>↑</span>
+            <small>Neueste</small>
+          </button>
+          <button class="ctrl-btn like" id="btnRight" title="Als Serie laden: Teil 1 + Auto-Next (→)">
+            <span>♥</span>
+            <small>Serie (Teil 1)</small>
+          </button>
+        </div>
+
+        <div class="hotkey-hint">
+          Tastatur: <kbd>←</kbd> Weg · <kbd>→</kbd> Serie (Teil 1 + Auto-Next) · <kbd>↑</kbd> Neueste Folge · <kbd>Leertaste</kbd> Reinhören · <kbd>Z</kbd> Zurück
+        </div>
+      </div>
+    </main>
+
+    <!-- ================= TAB: FEEDS / SERIEN ================= -->
+    <main class="tab-panel" id="tab-feeds">
+      <div class="panel-header">
+        <div>
+          <h2>Meine Serien &amp; Auto-Next</h2>
+          <p class="muted">Speichert direkt in <code>~/Medien/Podcasts</code> bzw. <code>~/Medien/Hoerbuecher</code> → Syncthing → OfflineMedia. Sobald du eine Folge auf dem Handy löschst, zieht Auto-Next den nächsten Teil.</p>
+        </div>
+        <div class="panel-actions">
+          <button class="btn primary" id="btnRunWorker" type="button">▶ Jetzt prüfen</button>
+          <button class="btn ghost" id="openRssModalBtn2" type="button">+ RSS-Link</button>
+        </div>
+      </div>
+      <div class="feeds-list" id="feedsList"></div>
+    </main>
+
+    <!-- ================= TAB: ACTIVITY ================= -->
+    <main class="tab-panel" id="tab-activity">
+      <div class="panel-header">
+        <div>
+          <h2>Aktivität &amp; Verlauf</h2>
+          <p class="muted">Downloads, erkannte Löschungen vom Handy und Auto-Next.</p>
+        </div>
+        <div class="panel-actions">
+          <button class="btn primary" id="btnRunWorker2" type="button">▶ Jetzt prüfen</button>
+        </div>
+      </div>
+      <div class="activity-list" id="activityList"></div>
+    </main>
+
+    <!-- ================= TAB: SETTINGS ================= -->
+    <main class="tab-panel" id="tab-settings">
+      <div class="settings-grid">
+        <div class="card-box">
+          <h3>Auto-Next &amp; Puffer</h3>
+          <form id="settingsForm" class="form-stack">
+            <label class="field checkbox-row">
+              <input type="checkbox" id="setAutoNext" checked />
+              <span>Standardmäßig <strong>Auto-Next</strong> aktivieren (nächste Folge laden, sobald die aktuelle in OfflineMedia gelöscht wurde)</span>
+            </label>
+
+            <label class="field">
+              <span>Folgen pro Serie im Voraus bereithalten</span>
+              <input type="number" id="setKeepAhead" min="1" max="10" value="2" />
+              <small class="muted"><code>2</code> = aktueller + nächster Teil liegen immer offline bereit; sobald Teil 1 gelöscht ist, wird Teil 3 nachgeladen.</small>
+            </label>
+
+            <label class="field">
+              <span>Prüfintervall des Hintergrund-Workers (Minuten)</span>
+              <input type="number" id="setInterval" min="1" max="1440" value="10" />
+            </label>
+
+            <button type="submit" class="btn primary">Einstellungen speichern</button>
+          </form>
+        </div>
+
+        <div class="card-box">
+          <h3>Speicher &amp; Swipe-Verlauf</h3>
+          <p class="muted" id="storageSummary">Prüfe lokale Audio-Ordner…</p>
+          <p class="muted" style="margin-top:8px">
+            Das automatische Löschen nach dem Hören regelst du direkt in deiner <strong>OfflineMedia-App</strong> auf dem Handy – Syncthing überträgt die Löschung zurück und AudioSwipe lädt automatisch den nächsten Teil nach.
+          </p>
+
+          <hr class="divider" />
+
+          <div class="form-stack">
+            <span class="muted">Verworfene Swipe-Karten wieder freigeben (<strong id="leftCountLabel">0</strong>):</span>
+            <button type="button" class="btn danger-ghost" id="btnResetLeft">Links-Swipes zurücksetzen</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- MODAL: ADD RSS URL -->
+  <div class="modal-backdrop hidden" id="rssModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Beliebigen RSS-Feed hinzufügen</h3>
+        <button class="icon-close" id="closeRssModal" type="button">✕</button>
+      </div>
+      <p class="muted">Füge einen beliebigen Podcast-, Hörspiel- oder LibriVox-RSS-Link ein (z. B. von ARD Sounds, Dlf, The End oder podcast.de).</p>
+      <form id="addRssForm" class="form-stack">
+        <label class="field">
+          <span>RSS-Feed-URL</span>
+          <input type="url" id="rssUrlInput" placeholder="https://…" required />
+        </label>
+        <label class="field">
+          <span>Ziel-Ordner</span>
+          <select id="rssCategoryInput">
+            <option value="hoerspiel">Hörspiele &amp; Podcasts (~/Medien/Podcasts)</option>
+            <option value="hoerbuch">Hörbücher (~/Medien/Hoerbuecher)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Download-Modus</span>
+          <select id="rssModeInput">
+            <option value="series">Serie (Teil 1 → 2 → 3 automatisch nachziehen)</option>
+            <option value="latest">Neueste Folge zuerst (Podcast / Sammel-Feed)</option>
+            <option value="manual">Nur manuell verwalten</option>
+          </select>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn ghost" id="cancelRssModal">Abbrechen</button>
+          <button type="submit" class="btn primary">Hinzufügen &amp; Laden</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toastContainer"></div>
+  <audio id="previewAudio" preload="none"></audio>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

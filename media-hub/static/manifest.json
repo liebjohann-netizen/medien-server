@@ -1,0 +1,8 @@
+{
+  "name": "Mein Medien-Cockpit",
+  "short_name": "Medien-Hub",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0e16",
+  "theme_color": "#7c6cf6"
+}
