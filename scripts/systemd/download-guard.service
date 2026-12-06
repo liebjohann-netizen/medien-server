@@ -1,0 +1,6 @@
+[Unit]
+Description=MeTube-Download-Wächter: gesperrte YouTube-Downloads nach Abkühlung neu einreihen
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/medien-server/scripts/download-guard.py

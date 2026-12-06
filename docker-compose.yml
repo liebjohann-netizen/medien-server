@@ -15,8 +15,10 @@ services:
       - TZ=Europe/Berlin
       - PUID=1000
       - PGID=1000
-      # YouTube-Vorschaubild als <Titel>.jpg neben das Video legen + schonende Pausen zwischen Downloads
-      - 'YTDL_OPTIONS={"writethumbnail":true,"sleep_interval":15,"max_sleep_interval":35,"sleep_interval_requests":2,"postprocessors":[{"key":"FFmpegThumbnailsConvertor","format":"jpg","when":"before_dl"}]}'
+      # YouTube-Vorschaubild als <Titel>.jpg neben das Video legen + Schutz vor YouTube-Sperren:
+      # vor jedem Download 50–70 Min. Pause (≈ 3 Videos pro 3 Std.). Gesperrte Downloads reiht
+      # scripts/download-guard.py nach einer Abkühlzeit wieder ein.
+      - 'YTDL_OPTIONS={"writethumbnail":true,"sleep_interval":3000,"max_sleep_interval":4200,"sleep_interval_requests":2,"postprocessors":[{"key":"FFmpegThumbnailsConvertor","format":"jpg","when":"before_dl"}]}'
     ports:
       - "127.0.0.1:8081:8081"
     restart: unless-stopped

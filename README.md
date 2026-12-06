@@ -22,7 +22,7 @@ git clone <dieses Repo> ~/medien-server && cd ~/medien-server
 cp .env.example .env            # Tailscale-Domain eintragen (oder leer lassen)
 docker compose up -d
 cp scripts/systemd/* ~/.config/systemd/user/
-systemctl --user enable --now auto-sort-media.timer
+systemctl --user enable --now auto-sort-media.timer download-guard.timer
 ```
 Medien liegen in `~/Medien/{YouTube,Podcasts,Hoerbuecher,Buecher}`.
 
