@@ -399,3 +399,15 @@ code {
 
 .toast.ok { border-color: rgba(34, 197, 94, 0.6); }
 .toast.err { border-color: rgba(239, 68, 68, 0.65); }
+
+.drop-zone {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 26px 18px; text-align: center; cursor: pointer;
+  border: 1.5px dashed var(--border); border-radius: var(--radius);
+  background: var(--surface); transition: border-color .15s, background .15s;
+}
+.drop-zone:hover, body.dragging .drop-zone { border-color: var(--primary); background: var(--surface-2); }
+.drop-list { width: 100%; max-width: 520px; display: grid; gap: 6px; margin-top: 6px; }
+.drop-item { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; font-size: .82rem; text-align: left; }
+.drop-item progress { grid-column: 1 / -1; width: 100%; height: 4px; accent-color: var(--primary); }
+.drop-item .err { color: var(--red); }

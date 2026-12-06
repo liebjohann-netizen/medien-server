@@ -6,7 +6,7 @@ Der Server-Teil zu [OfflineMedia](https://github.com/liebjohann-netizen/offlinem
 
 | Dienst | Port | Aufgabe |
 |---|---|---|
-| Medien-Cockpit | 8080 | Zentrale Übersicht |
+| Medien-Cockpit | 8080 | Zentrale Übersicht; Dateien per Drag & Drop hochladen (EPUB/PDF, Videos, Audio) |
 | [MeTube](https://github.com/alexta69/metube) | 8081 | YouTube-Downloader (yt-dlp) |
 | [MeTube Companion](https://github.com/falkloewert/metube-companion) | 8082 | Swipe-Oberfläche + Browser-Erweiterung |
 | AudioSwipe | 8083 | Podcasts & Hörspiele swipen |

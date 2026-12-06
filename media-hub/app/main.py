@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -372,3 +372,36 @@ async def run_youtube_cleanup():
 async def empty_youtube_trash():
     res = await asyncio.to_thread(_empty_youtube_trash_sync)
     return {"ok": True, **res}
+
+
+# Drag & drop upload: the file lands in the root of the matching synced folder;
+# auto-sort-media then files books by genre and videos by category.
+UPLOAD_TARGETS = {
+    **dict.fromkeys([".epub", ".pdf", ".cbz", ".cbr", ".mobi"], "Buecher"),
+    **dict.fromkeys([".mp4", ".mkv", ".webm", ".m4v", ".mov"], "YouTube"),
+    **dict.fromkeys([".mp3", ".m4a", ".m4b", ".opus", ".ogg", ".flac", ".aac", ".wav"], "Hoerbuecher"),
+}
+
+
+@app.put("/api/upload")
+async def upload(request: Request, name: str):
+    fname = Path(name).name.strip()
+    folder = UPLOAD_TARGETS.get(Path(fname).suffix.lower())
+    if not fname or fname.startswith(".") or not folder:
+        raise HTTPException(415, f"Dateityp nicht unterstützt: {fname or name}")
+    dest_dir = MEDIA_ROOT / folder
+    tmp_dir = MEDIA_ROOT / ".uploads"  # outside the synced folders, same filesystem
+    tmp_dir.mkdir(exist_ok=True)
+    tmp = tmp_dir / f"{time.time_ns()}-{fname}"
+    try:
+        with tmp.open("wb") as fh:
+            async for chunk in request.stream():
+                fh.write(chunk)
+        dest, n = dest_dir / fname, 2
+        while dest.exists():
+            dest = dest_dir / f"{Path(fname).stem} ({n}){Path(fname).suffix}"
+            n += 1
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"ok": True, "folder": folder, "name": dest.name}

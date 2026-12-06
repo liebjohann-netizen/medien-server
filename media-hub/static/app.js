@@ -222,4 +222,40 @@
   });
 
   loadOverview();
+
+  // ---- Drag & drop upload ----
+  function uploadFile(file) {
+    const row = document.createElement("div");
+    row.className = "drop-item";
+    row.innerHTML = `<span></span><span class="muted">0%</span><progress max="1" value="0"></progress>`;
+    row.firstChild.textContent = file.name;
+    const pct = row.children[1], bar = row.children[2];
+    document.getElementById("dropList").prepend(row);
+    return new Promise((done) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", `/api/upload?name=${encodeURIComponent(file.name)}`);
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) { bar.value = e.loaded / e.total; pct.textContent = `${Math.round(100 * e.loaded / e.total)}%`; } };
+      xhr.onload = () => {
+        let d = {}; try { d = JSON.parse(xhr.responseText); } catch {}
+        if (xhr.status < 300) { bar.value = 1; pct.textContent = `→ ${d.folder}`; }
+        else { pct.textContent = d.detail || `Fehler ${xhr.status}`; pct.className = "err"; }
+        done();
+      };
+      xhr.onerror = () => { pct.textContent = "Verbindung weg"; pct.className = "err"; done(); };
+      xhr.send(file);
+    });
+  }
+  async function uploadAll(files) {
+    for (const f of files) await uploadFile(f);
+    loadOverview();
+  }
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; document.body.classList.add("dragging"); });
+  window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+  window.addEventListener("dragover", (e) => e.preventDefault());
+  window.addEventListener("drop", (e) => {
+    e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
+    if (e.dataTransfer.files.length) uploadAll([...e.dataTransfer.files]);
+  });
+  document.getElementById("dropInput").addEventListener("change", (e) => { uploadAll([...e.target.files]); e.target.value = ""; });
 })();

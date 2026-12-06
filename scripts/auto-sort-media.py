@@ -39,6 +39,7 @@ BOOK_GENRES = {
 }
 
 VIDEO_EXTS = {".webm", ".mp4", ".mkv", ".m4v", ".mov"}
+BOOK_EXTS = {".epub", ".pdf"}
 MIN_FILE_AGE_SECS = 30  # avoid touching files still being written by MeTube
 
 
@@ -82,6 +83,8 @@ def classify_book(title: str, subjs: list[str]) -> str:
 def read_epub_meta(epub_path: Path) -> tuple[list[str], str]:
     subjs: list[str] = []
     lang = "en"
+    if epub_path.suffix.lower() != ".epub":
+        return subjs, lang  # PDFs: genre from the title only
     try:
         with zipfile.ZipFile(epub_path) as z:
             opf = next((n for n in z.namelist() if n.endswith(".opf")), None)
@@ -112,11 +115,11 @@ def sort_new_books() -> int:
     moved = 0
     changed_meta = False
 
-    # Case 1: Loose .epub directly in ~/Medien/Buecher/
+    # Case 1: Loose .epub/.pdf directly in ~/Medien/Buecher/
     for f in sorted(BUECHER_DIR.iterdir()):
         if f.name.startswith("."):
             continue
-        if f.is_file() and f.suffix.lower() == ".epub":
+        if f.is_file() and f.suffix.lower() in BOOK_EXTS:
             if now - f.stat().st_mtime < MIN_FILE_AGE_SECS:
                 continue
             subjs, lang = read_epub_meta(f)
@@ -132,7 +135,7 @@ def sort_new_books() -> int:
 
         # Case 2: Unsorted book directory directly in ~/Medien/Buecher/<Book - Author>/
         elif f.is_dir() and f.name not in BOOK_GENRES:
-            epubs = list(f.glob("*.epub"))
+            epubs = [e for e in f.iterdir() if e.suffix.lower() in BOOK_EXTS]
             if not epubs:
                 continue
             if any(now - e.stat().st_mtime < MIN_FILE_AGE_SECS for e in epubs):
@@ -145,7 +148,7 @@ def sort_new_books() -> int:
             if dst_dir.exists():
                 shutil.rmtree(dst_dir)
             os.rename(f, dst_dir)
-            for e in dst_dir.glob("*.epub"):
+            for e in (e for e in dst_dir.iterdir() if e.suffix.lower() in BOOK_EXTS):
                 rel = e.relative_to(BUECHER_DIR).as_posix()
                 meta[rel] = {"genre": genre, "lang": lang}
             moved += 1
