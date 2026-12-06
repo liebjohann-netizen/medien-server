@@ -11,6 +11,7 @@ Der Server-Teil zu [OfflineMedia](https://github.com/liebjohann-netizen/offlinem
 | [MeTube Companion](https://github.com/falkloewert/metube-companion) | 8082 | Swipe-Oberfläche + Browser-Erweiterung |
 | AudioSwipe | 8083 | Podcasts & Hörspiele swipen |
 | BookSwipe | 8084 | Freie E-Books (Project Gutenberg) swipen |
+| MediathekSwipe | 8085 | ÖRR-Dokus, Filme & Serien (ARD, ZDF, ARTE, 3sat, funk, Phoenix) swipen |
 | Syncthing | 8384 | Sync zum Handy |
 
 Alle Web-Oberflächen lauschen nur auf `127.0.0.1`. Fürs Handy unterwegs empfiehlt sich Tailscale (`tailscale serve`).
@@ -25,10 +26,17 @@ systemctl --user enable --now auto-sort-media.timer southpark-refill.timer
 ```
 Medien liegen in `~/Medien/{YouTube,Podcasts,Hoerbuecher,Buecher}`.
 
+### Starter-Bücher (optional)
+Das Repo enthält keine EPUB-Dateien, bringt aber eine kuratierte Liste von 202 gemeinfreien Klassikern (DE & EN) mit:
+```bash
+python3 scripts/starter-books.py --list          # Empfehlungen ansehen
+python3 scripts/starter-books.py --de            # Nur deutsche Klassiker laden
+python3 scripts/starter-books.py                 # Alle 202 Klassiker (DE + EN) laden
+```
+
 ## Syncthing
 - `.stignore`-Vorlagen aus `scripts/stignore/` nach `~/Medien/<Ordner>/.stignore` kopieren.
-- YouTube, Podcasts, Hörspiele: „Senden & Empfangen“ + Dateiversionierung „Papierkorb“ (7 Tage) auf dem Server.
-- Bücher: „Nur senden“.
+- Alle Ordner (inkl. Bücher): „Senden & Empfangen“ + Dateiversionierung „Papierkorb“ (7 Tage) auf dem Server.
 
 ## Mitmachen
 Ideen, Issues und Pull Requests sind willkommen. Lizenz: MIT.
