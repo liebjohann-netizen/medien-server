@@ -9,3 +9,4 @@
 .trash
 *.part
 *.ytdl
+.serie.json

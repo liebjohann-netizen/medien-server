@@ -1,0 +1,6 @@
+[Unit]
+Description=Serien-Puffer: Mediathek-Serien folgenweise nachladen
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/medien-server/scripts/serien-puffer.py
