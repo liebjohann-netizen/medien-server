@@ -5,6 +5,7 @@
 # Überspringt bereits geschaute Videos (.offlinemedia-events.json), damit sie nicht als „neu“
 # zurückkommen. Die alte Datei wird erst gelöscht, wenn die neue fertig und geprüft ist.
 # Umgewandelte Videos (samt .jpg/.nfo) bekommen „() “ vor den Namen – so sieht man in der App, was fertig ist.
+# Reihenfolge: erst Warteschlange ($PRIO), danach kürzeste & kleinste Videos zuerst (Dauer × Dateigröße).
 # Aufruf: scripts/webm-to-mp4.sh [Ordner]   (Standard: ~/Medien/YouTube)
 set -uo pipefail
 
@@ -33,6 +34,79 @@ EOF
 
 duration() { "${FP[@]}" -v error -show_entries format=duration -of csv=p=0 "$1" 2>/dev/null | cut -d. -f1; }
 
+sorted_webms() {
+  python3 - "$ROOT" <<'EOF'
+import math, os, re, signal, struct, sys
+
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+root = sys.argv[1]
+
+def webm_duration(path):
+    try:
+        with open(path, "rb") as f:
+            def vint(keep=False):
+                b = f.read(1)
+                if not b or b[0] == 0: return None
+                v, n, m = b[0], 1, 0x80
+                while n <= 8 and not (v & m): m >>= 1; n += 1
+                if n > 8: return None
+                rest = f.read(n - 1)
+                if len(rest) != n - 1: return None
+                val = v if keep else (v & (m - 1))
+                for x in rest: val = (val << 8) | x
+                return val
+            fsize = os.fstat(f.fileno()).st_size
+            while f.tell() < fsize:
+                eid = vint(True)
+                if eid is None: break
+                sz = vint(False)
+                if sz is None: break
+                if eid == 0x18538067: continue
+                if eid == 0x1549A966:
+                    end = min(fsize, f.tell() + sz)
+                    scale, dur = 1000000, None
+                    while f.tell() < end:
+                        ce = vint(True)
+                        if ce is None: break
+                        cs = vint(False)
+                        if cs is None or f.tell() + cs > end: break
+                        if ce == 0x2AD7B1: scale = int.from_bytes(f.read(cs), "big")
+                        elif ce == 0x4489 and cs in (4, 8):
+                            dur = struct.unpack(">f" if cs == 4 else ">d", f.read(cs))[0]
+                        else: f.seek(cs, 1)
+                    if dur is not None and math.isfinite(dur) and dur > 0:
+                        return dur * scale / 1e9
+                    break
+                if eid == 0x1F43B675 or f.tell() + sz > fsize: break
+                f.seek(sz, 1)
+    except OSError:
+        pass
+    try:
+        m = re.search(r"<durationinseconds>(\d+)</durationinseconds>", open(path[:-5] + ".nfo", errors="ignore").read())
+        if m: return float(m.group(1))
+    except OSError:
+        pass
+    return None
+
+items = []
+for d, ds, fs in os.walk(root):
+    ds[:] = [x for x in ds if not x.startswith(".st")]
+    for fn in fs:
+        if fn.endswith(".webm"):
+            p = os.path.join(d, fn)
+            try: sz = os.path.getsize(p)
+            except OSError: continue
+            dur = webm_duration(p)
+            key = (0, dur * sz, dur, sz, p) if dur is not None else (1, sz, 0.0, sz, p)
+            items.append((key, p))
+
+items.sort(key=lambda x: x[0])
+out = sys.stdout.buffer
+for _, p in items:
+    out.write(os.fsencode(p) + b"\0")
+EOF
+}
+
 declare -A SEEN=()
 
 next_file() {
@@ -47,7 +121,7 @@ next_file() {
   local f
   while IFS= read -r -d '' f; do
     [[ -z "${SEEN[$f]+x}" ]] && { printf '%s' "$f"; return 0; }
-  done < <(find "$ROOT" -path '*/.st*' -prune -o -type f -name '*.webm' -print0)
+  done < <(sorted_webms)
   return 1
 }
 

@@ -3,7 +3,7 @@
 Fortschritt der aktuellen Datei = Leseposition von ffmpeg in der WebM (/proc/<pid>/fdinfo).
 Fertig = Dateien mit „() “-Präfix, offen = restliche .webm.
 /sync = Syncthing-Stand Laptop → Handy (für die Anzeige oben in OfflineMedia)."""
-import json, os, re, threading, time, urllib.parse, urllib.request
+import json, math, os, re, struct, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.expanduser(os.environ.get("ROOT", "~/Medien/YouTube"))
@@ -11,6 +11,7 @@ PRIO_FILE = os.path.expanduser("~/.cache/webm-to-mp4/priority.txt")
 ID = re.compile(r"\s*\[[\w-]{11}\]$")
 ST_CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "syncthing", "config.xml")
 PHONE = os.environ.get("PHONE_NAME", "Xiaomi 15")
+_meta_cache = {}
 
 
 def get(path, timeout=5):
@@ -122,8 +123,93 @@ def update_prio(action, rel):
     return prio
 
 
+def webm_duration(path):
+    """Dauer in Sekunden aus dem WebM/EBML-Header (Fallback: .nfo)."""
+    try:
+        with open(path, "rb") as f:
+            def vint(keep=False):
+                b = f.read(1)
+                if not b or b[0] == 0:
+                    return None
+                v, n, m = b[0], 1, 0x80
+                while n <= 8 and not (v & m):
+                    m >>= 1
+                    n += 1
+                if n > 8:
+                    return None
+                rest = f.read(n - 1)
+                if len(rest) != n - 1:
+                    return None
+                val = v if keep else (v & (m - 1))
+                for x in rest:
+                    val = (val << 8) | x
+                return val
+
+            fsize = os.fstat(f.fileno()).st_size
+            while f.tell() < fsize:
+                eid = vint(True)
+                if eid is None:
+                    break
+                sz = vint(False)
+                if sz is None:
+                    break
+                if eid == 0x18538067:
+                    continue
+                if eid == 0x1549A966:
+                    end = min(fsize, f.tell() + sz)
+                    scale, dur = 1000000, None
+                    while f.tell() < end:
+                        ce = vint(True)
+                        if ce is None:
+                            break
+                        cs = vint(False)
+                        if cs is None or f.tell() + cs > end:
+                            break
+                        if ce == 0x2AD7B1:
+                            scale = int.from_bytes(f.read(cs), "big")
+                        elif ce == 0x4489 and cs in (4, 8):
+                            dur = struct.unpack(">f" if cs == 4 else ">d", f.read(cs))[0]
+                        else:
+                            f.seek(cs, 1)
+                    if dur is not None and math.isfinite(dur) and dur > 0:
+                        return dur * scale / 1e9
+                    break
+                if eid == 0x1F43B675 or f.tell() + sz > fsize:
+                    break
+                f.seek(sz, 1)
+    except OSError:
+        pass
+    try:
+        m = re.search(r"<durationinseconds>(\d+)</durationinseconds>", open(path[:-5] + ".nfo", errors="ignore").read())
+        if m:
+            return float(m.group(1))
+    except OSError:
+        pass
+    return None
+
+
+def file_meta(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None, None
+    hit = _meta_cache.get(path)
+    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2], st.st_size
+    dur = webm_duration(path)
+    _meta_cache[path] = (st.st_mtime_ns, st.st_size, dur)
+    return dur, st.st_size
+
+
+def smart_key(dur, size, rel):
+    sz = size if size is not None else 0
+    if dur is not None:
+        return (0, dur * sz, dur, sz, rel)
+    return (1, sz, 0.0, sz, rel)
+
+
 def status():
-    done, todo = {}, {}
+    done, todo, seen_paths = {}, {}, set()
     for d, ds, fs in os.walk(ROOT):
         ds[:] = [x for x in ds if not x.startswith(".st")]
         folder = os.path.relpath(d, ROOT)
@@ -132,57 +218,176 @@ def status():
                 done.setdefault(folder, []).append(ID.sub("", f[3:-4]))
             elif f.endswith(".webm"):
                 full = os.path.join(d, f)
-                todo.setdefault(folder, []).append((ID.sub("", f[:-5]), full, os.path.relpath(full, ROOT)))
+                seen_paths.add(full)
+                dur, sz = file_meta(full)
+                todo.setdefault(folder, []).append((ID.sub("", f[:-5]), full, os.path.relpath(full, ROOT), dur, sz))
+    for stale in [k for k in _meta_cache if k not in seen_paths]:
+        _meta_cache.pop(stale, None)
+
     cur, frac = current()
+    cur_dur, cur_sz = file_meta(cur) if cur else (None, None)
     prio = read_prio(cur)
     prio_idx = {r: i + 1 for i, r in enumerate(prio)}
+
+    all_open = []
+    meta_by_rel = {}
+    for folder, entries in todo.items():
+        for t, p, r, dur, sz in entries:
+            meta_by_rel[r] = (folder, dur, sz)
+            if p != cur:
+                all_open.append((r, dur, sz))
+    all_open.sort(key=lambda x: (0, prio_idx[x[0]], x[0]) if x[0] in prio_idx else (1, smart_key(x[1], x[2], x[0]), x[0]))
+    order_idx = {r: i + 1 for i, (r, _, _) in enumerate(all_open)}
+
     folders = []
     for folder in sorted(set(done) | set(todo)):
         items = [{"t": t, "s": "ok"} for t in sorted(done.get(folder, []))]
-        items += [{"t": t, "s": "cur" if p == cur else "open", "r": r, "q": prio_idx.get(r)} for t, p, r in sorted(todo.get(folder, []))]
+        open_entries = sorted(
+            todo.get(folder, []),
+            key=lambda e: (0 if e[1] == cur else 1, order_idx.get(e[2], 10**9), e[0]),
+        )
+        items += [
+            {
+                "t": t,
+                "s": "cur" if p == cur else "open",
+                "r": r,
+                "f": folder,
+                "q": prio_idx.get(r),
+                "o": order_idx.get(r),
+                "d": round(dur) if dur is not None else None,
+                "b": sz,
+            }
+            for t, p, r, dur, sz in open_entries
+        ]
         folders.append({"name": folder, "items": items})
+
+    prio_items = []
+    for r in prio:
+        folder, dur, sz = meta_by_rel.get(r, (os.path.dirname(r) or ".", None, None))
+        prio_items.append({
+            "r": r,
+            "t": ID.sub("", os.path.basename(r)[:-5]),
+            "f": folder,
+            "d": round(dur) if dur is not None else None,
+            "b": sz,
+        })
+
     return {
         "done": sum(map(len, done.values())),
         "total": sum(map(len, done.values())) + sum(map(len, todo.values())),
         "current": ID.sub("", os.path.basename(cur)[:-5]) if cur else None,
+        "current_d": round(cur_dur) if cur_dur is not None else None,
+        "current_b": cur_sz,
         "frac": round(frac, 4),
-        "prio": [{"r": r, "t": ID.sub("", os.path.basename(r)[:-5])} for r in prio],
+        "prio": prio_items,
         "folders": folders,
     }
 
 
 PAGE = """<!DOCTYPE html><html lang=de><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1"><title>Umwandlung</title><style>
-body{margin:0;padding:20px;background:#0a0a0c;color:#f2f2f4;font:15px system-ui,sans-serif;max-width:640px}
+body{margin:0;padding:20px;background:#0a0a0c;color:#f2f2f4;font:15px system-ui,sans-serif;max-width:680px}
 .big{font-size:30px;font-weight:600} .sub{color:#8a8a93;font-size:13px}
 .bar{height:10px;border-radius:5px;background:#1b1b20;margin:10px 0 6px;overflow:hidden}
 .bar div{height:100%;border-radius:5px;background:#3ecf6e;transition:width .8s}
 .card{background:#131316;border-radius:14px;padding:16px;margin:18px 0}
 .card .bar div{background:#f0a020} h3{margin:20px 0 6px;font-size:15px} h3 span{color:#8a8a93;font-weight:400}
-ul{list-style:none;padding:0;margin:0} li{padding:3px 0;display:flex;align-items:center;gap:8px}
-li span.t{flex:1;min-width:0} .ok{color:#3ecf6e} .open{color:#8a8a93} .cur{color:#f0a020;font-weight:600}
-button.q{background:#1d1d24;color:#d0d0d8;border:1px solid #2c2c36;border-radius:6px;padding:1px 7px;font-size:12px;cursor:pointer;flex-shrink:0}
+ul{list-style:none;padding:0;margin:0} li{padding:5px 0;display:flex;align-items:center;gap:8px}
+li span.t{flex:1;min-width:0} .meta{color:#6f6f78;font-size:12px;margin-top:1px}
+.pos{color:#6f6f78;font-size:12px;min-width:24px;text-align:right;flex-shrink:0;font-variant-numeric:tabular-nums}
+.ok{color:#3ecf6e} .open{color:#c4c4cc} .cur{color:#f0a020;font-weight:600}
+button.q{background:#1d1d24;color:#d0d0d8;border:1px solid #2c2c36;border-radius:6px;padding:2px 8px;font-size:12px;cursor:pointer;flex-shrink:0}
 button.q:hover{background:#2a2a35;color:#fff} .badge{color:#3ecf6e;font-size:12px;font-weight:600;flex-shrink:0}
-</style></head><body><div class=big id=head></div><div class=bar><div id=all></div></div><div class=sub>geschaute Videos werden übersprungen</div>
-<div class=card id=card></div><div class=card id=queue style="display:none"></div><div id=list></div><script>
-const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));let last=null;
-document.addEventListener('click',e=>{const b=e.target.closest('button[data-a]');if(b)prio(b.dataset.a,b.dataset.r)});
+.sortbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:18px 0 6px}
+.sortbar .lbl{color:#8a8a93;font-size:13px;margin-right:2px}
+button.s{background:#15151a;color:#a0a0aa;border:1px solid #262630;border-radius:8px;padding:4px 10px;font-size:13px;cursor:pointer}
+button.s:hover{background:#1f1f28;color:#fff}
+button.s.on{background:#252532;color:#fff;border-color:#3ecf6e}
+details{margin-top:18px} summary{cursor:pointer;color:#8a8a93;font-size:14px;padding:6px 0}
+summary:hover{color:#f2f2f4}
+</style></head><body><div class=big id=head></div><div class=bar><div id=all></div></div>
+<div class=sub>geschaute Videos werden übersprungen · Automatik: kurz &amp; klein zuerst</div>
+<div class=card id=card></div><div class=card id=queue style="display:none"></div>
+<div class=sortbar id=sortbar></div><div id=list></div><script>
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtDur=s=>s==null?'':(s>=3600?`${Math.floor(s/3600)}h ${String(Math.floor((s%3600)/60)).padStart(2,'0')}m`:`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`);
+const fmtSize=b=>b==null?'':(b>=1073741824?`${(b/1073741824).toFixed(1).replace('.',',')} GB`:(b>=1048576?`${Math.round(b/1048576)} MB`:`${Math.max(1,Math.round(b/1024))} KB`));
+const fmtMeta=(i,withFolder)=>[withFolder&&i.f&&i.f!=='.'?i.f:'',fmtDur(i.d),fmtSize(i.b)].filter(Boolean).join(' · ');
+let last=null,lastStatus=null,showDone=false;
+let sortMode='smart',sortDir=1;
+try{sortMode=localStorage.getItem('umw_sort')||'smart';sortDir=Number(localStorage.getItem('umw_dir')||'1')||1}catch(e){}
+if(!['smart','dur','size','folder'].includes(sortMode))sortMode='smart';
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button[data-a]');if(b){prio(b.dataset.a,b.dataset.r);return}
+  const sb=e.target.closest('button[data-sort]');if(sb){
+    const m=sb.dataset.sort;
+    if(m===sortMode&&(m==='dur'||m==='size')){sortDir=-sortDir}else{sortMode=m;sortDir=1}
+    try{localStorage.setItem('umw_sort',sortMode);localStorage.setItem('umw_dir',String(sortDir))}catch(err){}
+    if(lastStatus)renderList(lastStatus);
+  }
+});
 async function prio(action,rel){await fetch('prio',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,rel})});tick()}
-async function tick(){const s=await (await fetch('status')).json();
+function renderSortBar(){
+  const arr=m=>sortMode===m?(sortDir>0?' ↑':' ↓'):'';
+  const btns=[['smart','Kurz & klein'],['dur','Länge'+arr('dur')],['size','Größe'+arr('size')],['folder','Ordner']];
+  sortbar.innerHTML='<span class=lbl>Sortierung:</span>'+btns.map(([m,l])=>`<button class="s${sortMode===m?' on':''}" data-sort="${m}">${l}</button>`).join('');
+}
+function rowBtn(i,showBadge=true){
+  if(i.s!=='open')return '';
+  if(!i.q)return `<button class=q title="In Warteschlange" data-a="add" data-r="${esc(i.r)}">+ Queue</button>`;
+  return (showBadge?`<span class=badge>#${i.q}</span>`:'')+
+    (i.q>1?`<button class=q title="Ganz nach oben" data-a="top" data-r="${esc(i.r)}">↑</button>`:'')+
+    `<button class=q title="Aus Warteschlange entfernen" data-a="del" data-r="${esc(i.r)}">×</button>`;
+}
+function renderList(s){
+  renderSortBar();
+  if(sortMode==='folder'){
+    list.innerHTML=s.folders.map(f=>`<h3>${esc(f.name)} <span>${f.items.filter(i=>i.s==='ok').length}/${f.items.length}</span></h3><ul>`+
+      f.items.map(i=>{const meta=i.s!=='ok'?fmtMeta(i,false):'';
+        return `<li class=${i.s}><span class=t><div>${{ok:'✓',cur:'⟳',open:'○'}[i.s]} ${esc(i.t)}</div>${meta?`<div class=meta>${esc(meta)}</div>`:''}</span>${rowBtn(i)}</li>`}).join('')+'</ul>').join('');
+    return;
+  }
+  const openItems=[],doneItems=[];
+  for(const f of s.folders){
+    for(const i of f.items){
+      if(i.s==='open')openItems.push(i);
+      else if(i.s==='ok')doneItems.push({t:i.t,f:f.name});
+    }
+  }
+  const cmpNum=(a,b,dir)=>a==null&&b==null?0:a==null?1:b==null?-1:dir*(a-b);
+  if(sortMode==='smart'){
+    openItems.sort((a,b)=>(a.o??1e9)-(b.o??1e9));
+  }else if(sortMode==='dur'){
+    openItems.sort((a,b)=>cmpNum(a.d,b.d,sortDir)||cmpNum(a.b,b.b,1)||(a.o??1e9)-(b.o??1e9));
+  }else if(sortMode==='size'){
+    openItems.sort((a,b)=>cmpNum(a.b,b.b,sortDir)||cmpNum(a.d,b.d,1)||(a.o??1e9)-(b.o??1e9));
+  }
+  let html=`<h3>Noch umzuwandeln <span>${openItems.length}</span></h3><ul>`+openItems.map(i=>{
+    const meta=fmtMeta(i,true);
+    const lead=sortMode==='smart'?(i.q?`<span class="badge pos">#${i.q}</span>`:`<span class=pos>${i.o}.</span>`):`<span class=pos>○</span>`;
+    return `<li class=open>${lead}<span class=t><div>${esc(i.t)}</div>${meta?`<div class=meta>${esc(meta)}</div>`:''}</span>${rowBtn(i,sortMode!=='smart')}</li>`;
+  }).join('')+'</ul>';
+  if(doneItems.length){
+    html+=`<details id=doneBox${showDone?' open':''}><summary>Bereits umgewandelt (${doneItems.length})</summary><ul>`+
+      doneItems.map(i=>`<li class=ok><span class=t>✓ ${esc(i.t)}${i.f&&i.f!=='.'?` <span class=meta>· ${esc(i.f)}</span>`:''}</span></li>`).join('')+'</ul></details>';
+  }
+  list.innerHTML=html;
+  const db=document.getElementById('doneBox');
+  if(db)db.addEventListener('toggle',()=>{showDone=db.open});
+}
+async function tick(){const s=await (await fetch('status')).json();lastStatus=s;
 head.textContent=`${s.done} von ${s.total} umgewandelt`;all.style.width=(100*s.done/Math.max(1,s.total))+'%';
 let eta='';if(s.current&&last&&last.name===s.current&&s.frac>last.frac){const r=(s.frac-last.frac)/((Date.now()-last.t)/1000);
 eta=` · noch ca. ${Math.ceil((1-s.frac)/r/60)} min`}
 if(!last||last.name!==s.current||s.frac<last.frac)last={name:s.current,frac:s.frac,t:Date.now()};
-card.innerHTML=s.current?`<div class=sub>Läuft gerade · ${Math.round(s.frac*100)} %${eta}</div><div style="margin-top:4px">${esc(s.current)}</div><div class=bar><div style="width:${s.frac*100}%"></div></div>`
+const curMeta=[fmtDur(s.current_d),fmtSize(s.current_b)].filter(Boolean).join(' · ');
+card.innerHTML=s.current?`<div class=sub>Läuft gerade · ${Math.round(s.frac*100)} %${eta}</div><div style="margin-top:4px">${esc(s.current)}</div>${curMeta?`<div class=meta>${esc(curMeta)}</div>`:''}<div class=bar><div style="width:${s.frac*100}%"></div></div>`
 :'<div class=sub>Umwandlung läuft gerade nicht</div>';
 if(s.prio&&s.prio.length){queue.style.display='';queue.innerHTML='<div class=sub style="margin-bottom:8px">Als Nächstes (Warteschlange)</div><ul>'+
-s.prio.map((p,i)=>`<li><span class=badge>#${i+1}</span><span class=t>${esc(p.t)}</span>`+
+s.prio.map((p,i)=>{const m=fmtMeta(p,true);return `<li><span class=badge>#${i+1}</span><span class=t><div>${esc(p.t)}</div>${m?`<div class=meta>${esc(m)}</div>`:''}</span>`+
 (i?`<button class=q title="Ganz nach oben" data-a="top" data-r="${esc(p.r)}">↑</button>`:'')+
-`<button class=q title="Aus Warteschlange entfernen" data-a="del" data-r="${esc(p.r)}">×</button></li>`).join('')+'</ul>'}else{queue.style.display='none'}
-list.innerHTML=s.folders.map(f=>`<h3>${esc(f.name)} <span>${f.items.filter(i=>i.s==='ok').length}/${f.items.length}</span></h3><ul>`+
-f.items.map(i=>{const btn=i.s==='open'?(i.q?`<span class=badge>#${i.q}</span><button class=q title="Ganz nach oben" data-a="top" data-r="${esc(i.r)}">↑</button>`
-:`<button class=q title="In Warteschlange" data-a="add" data-r="${esc(i.r)}">+ Queue</button>`):'';
-return `<li class=${i.s}><span class=t>${{ok:'✓',cur:'⟳',open:'○'}[i.s]} ${esc(i.t)}</span>${btn}</li>`}).join('')+'</ul>').join('')}
+`<button class=q title="Aus Warteschlange entfernen" data-a="del" data-r="${esc(p.r)}">×</button></li>`}).join('')+'</ul>'}else{queue.style.display='none'}
+renderList(s)}
 tick();setInterval(tick,3000)</script></body></html>"""
 
 
