@@ -46,7 +46,7 @@ VIDEO_CATEGORIES = [
     "Musik",
     "Anime & Kurzfilme",
     "Mediathek",
-    "South Park",
+    "Serien",
 ]
 
 VIDEO_EXTS = {".webm", ".mp4", ".mkv", ".m4v", ".mov"}

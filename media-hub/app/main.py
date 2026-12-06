@@ -109,7 +109,7 @@ FOLDER_META = [
 DEFAULT_HUB_SETTINGS: Dict[str, Any] = {
     "youtube_retention_days": 0,
     "youtube_trash_days": 7,
-    "youtube_protected_folders": ["South Park", "Mediathek", "Musik"],
+    "youtube_protected_folders": ["Serien", "Mediathek", "Musik"],
     "cleanup_interval_hours": 6,
     "auto_delete_orphan_sidecars": True,
     "auto_sort_enabled": True,
@@ -524,7 +524,7 @@ def _collect_local_state_sync() -> Dict[str, Any]:
             pass
 
     # South Park rolling buffer state
-    sp_dir = MEDIA_ROOT / "YouTube" / "South Park"
+    sp_dir = MEDIA_ROOT / "YouTube" / "Serien" / "South Park"
     sp_local = 0
     if sp_dir.exists():
         sp_local = sum(

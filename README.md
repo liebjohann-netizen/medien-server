@@ -24,7 +24,7 @@ docker compose up -d
 cp scripts/systemd/* ~/.config/systemd/user/
 systemctl --user enable --now auto-sort-media.timer download-guard.timer
 ```
-Medien liegen in `~/Medien/{YouTube,Podcasts,Hoerbuecher,Buecher}`.
+Medien liegen in `~/Medien/{YouTube,Podcasts,Hoerbuecher,Buecher}`. Serien gehören nach `~/Medien/YouTube/Serien/<Serienname>/`, mit `S01E01 - ` vor dem Dateinamen. OfflineMedia zeigt sie dann in eigener Rubrik, in Folgenreihenfolge und nie beim Zufalls-Button.
 
 ### Starter-Bücher (optional)
 Das Repo enthält keine EPUB-Dateien, bringt aber eine kuratierte Liste von 202 gemeinfreien Klassikern (DE & EN) mit:
