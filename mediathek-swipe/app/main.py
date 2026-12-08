@@ -17,6 +17,8 @@ from .discovery import (
     classify_video_category,
     discover_items,
     fetch_og_image,
+    mediathek_code,
+    record_downloaded_mediathek_id,
     safe_name,
     scan_existing_videos,
 )
@@ -83,9 +85,9 @@ async def _process_one_download(item_id: str) -> None:
     target_dir = VIDEOS_ROOT / category
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    title_clean = safe_name(row.get("title") or "Mediathek", 78)
-    channel_clean = safe_name(row.get("channel") or "ÖRR", 16).replace(".DE", "")
-    base_name = f"{title_clean} [{channel_clean}]"
+    title_clean = safe_name(row.get("title") or "Mediathek", 76)
+    mt_code = mediathek_code(item_id)
+    base_name = f"{title_clean} [{mt_code}]"
     target_file = target_dir / f"{base_name}.mp4"
     tmp_file = target_dir / f".{base_name}.mp4.part"
 
@@ -160,6 +162,7 @@ async def _process_one_download(item_id: str) -> None:
         await _download_thumbnail(thumb_url, target_file)
 
         rel = target_file.relative_to(VIDEOS_ROOT).as_posix()
+        record_downloaded_mediathek_id(item_id, row.get("title") or title_clean, row.get("channel") or "")
         db.update_download_status(
             item_id,
             status="done",
@@ -230,7 +233,7 @@ async def health():
 async def status():
     swipes = db.get_swiped_ids()
     downloads = db.list_downloads()
-    _, owned_count = scan_existing_videos()
+    _, _, owned_count = scan_existing_videos()
     active_dl = sum(1 for d in downloads if d["status"] in ("queued", "downloading"))
     return {
         "ok": True,

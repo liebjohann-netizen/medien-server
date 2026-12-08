@@ -1,3 +1,4 @@
+import hashlib
 import html
 import os
 import re
@@ -12,6 +13,8 @@ USER_AGENT = "MediathekSwipe/1.0 (+http://localhost:8085)"
 MEDIATHEK_API = "https://mediathekviewweb.de/api/query"
 VIDEOS_ROOT = Path(os.environ.get("VIDEOS_ROOT", "/videos"))
 MEDIATHEK_DIR = VIDEOS_ROOT / "Mediathek"
+MEDIATHEK_ARCHIVE_FILE = VIDEOS_ROOT / ".downloaded-mediathek-ids.txt"
+MEDIATHEK_CODE_RE = re.compile(r"\[(mt-[a-z0-9]{6,16})\]", re.I)
 
 _QUERY_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 _THUMB_CACHE: Dict[str, Tuple[float, str]] = {}
@@ -118,11 +121,42 @@ def classify_video_category(title: str, topic: str = "", description: str = "") 
     return "Dokus"
 
 
-def scan_existing_videos() -> Tuple[Set[str], int]:
-    owned: Set[str] = set()
+def mediathek_code(item_id: str) -> str:
+    raw = (item_id or "").strip()
+    if re.match(r"^mt-[a-z0-9]{6,16}$", raw, re.I):
+        return raw.lower()
+    digest = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:8]
+    return f"mt-{digest}"
+
+
+def record_downloaded_mediathek_id(item_id: str, title: str, channel: str = "") -> str:
+    code = mediathek_code(item_id)
+    if not VIDEOS_ROOT.exists():
+        return code
+    existing: Set[str] = set()
+    try:
+        if MEDIATHEK_ARCHIVE_FILE.exists():
+            for line in MEDIATHEK_ARCHIVE_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+                cid = line.split("\t", 1)[0].strip().lower()
+                if cid:
+                    existing.add(cid)
+        if code.lower() not in existing:
+            c_id = (item_id or "").replace("\t", " ").replace("\n", " ").strip()
+            c_title = (title or "").replace("\t", " ").replace("\n", " ").strip()
+            c_ch = (channel or "").replace("\t", " ").replace("\n", " ").strip()
+            with MEDIATHEK_ARCHIVE_FILE.open("a", encoding="utf-8") as fh:
+                fh.write(f"{code}\t{c_id}\t{c_title}\t{c_ch}\n")
+    except OSError:
+        pass
+    return code
+
+
+def scan_existing_videos() -> Tuple[Set[str], Set[str], int]:
+    owned_codes: Set[str] = set()
+    owned_titles: Set[str] = set()
     count = 0
     if not VIDEOS_ROOT.exists():
-        return owned, 0
+        return owned_codes, owned_titles, 0
     try:
         for root, dirs, files in os.walk(VIDEOS_ROOT):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
@@ -133,12 +167,31 @@ def scan_existing_videos() -> Tuple[Set[str], int]:
                 if f.suffix.lower() not in (".mp4", ".mkv", ".webm", ".m4v", ".mov"):
                     continue
                 count += 1
+                for m in MEDIATHEK_CODE_RE.finditer(f.stem):
+                    owned_codes.add(m.group(1).lower())
                 stem = re.sub(r"\s*\[[^\]]+\]\s*$", "", f.stem)
-                owned.add(norm_title(stem))
-                owned.add(norm_title(f.stem))
+                owned_titles.add(norm_title(stem))
+                owned_titles.add(norm_title(f.stem))
     except OSError:
         pass
-    return owned, count
+
+    if MEDIATHEK_ARCHIVE_FILE.exists():
+        try:
+            for line in MEDIATHEK_ARCHIVE_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                parts = s.split("\t")
+                if parts and parts[0].strip():
+                    owned_codes.add(parts[0].strip().lower())
+                if len(parts) >= 2 and parts[1].strip():
+                    owned_codes.add(parts[1].strip())
+                if len(parts) >= 3 and parts[2].strip():
+                    owned_titles.add(norm_title(parts[2]))
+        except OSError:
+            pass
+
+    return owned_codes, owned_titles, count
 
 
 def _pick_video_url(r: Dict[str, Any]) -> Tuple[str, str]:
@@ -181,6 +234,7 @@ def _parse_item(r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     return {
         "item_id": item_id,
+        "code": mediathek_code(item_id),
         "title": title,
         "topic": topic,
         "channel": channel,
@@ -233,7 +287,7 @@ async def discover_items(
     limit: int = 24,
 ) -> Dict[str, Any]:
     exclude_ids = exclude_ids or set()
-    owned_titles, owned_count = scan_existing_videos()
+    owned_codes, owned_titles, owned_count = scan_existing_videos()
 
     channels = CHANNEL_MAP.get(channel, CHANNEL_MAP["all"])
     dur_min, dur_max = DURATION_RANGES.get(duration, DURATION_RANGES["all"])
@@ -307,8 +361,9 @@ async def discover_items(
         if len(results) >= limit:
             break
         iid = item["item_id"]
+        code = item.get("code") or mediathek_code(iid)
         nt = norm_title(item["title"])
-        if iid in exclude_ids or iid in seen_ids:
+        if iid in exclude_ids or iid in seen_ids or iid in owned_codes or code in owned_codes:
             continue
         if nt in owned_titles or nt in seen_titles:
             continue
