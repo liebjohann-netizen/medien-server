@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import sorter
+from . import sorter, ytplan
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 MEDIA_ROOT = Path(os.environ.get("MEDIA_ROOT", "/medien"))
@@ -31,13 +31,13 @@ SYNCTHING_URL = os.environ.get("SYNCTHING_URL", "http://syncthing:8384").rstrip(
 SERVICES: List[Dict[str, Any]] = [
     {
         "id": "companion",
-        "name": "YouTube Downloader",
+        "name": "YouTube Downloader",  # MeTube Companion; MeTube selbst läuft nur im Hintergrund
         "group": "discover",
         "port": 8082,
         "ts_port": 8082,
-        "probe_url": f"{COMPANION_URL}/",
+        "probe_url": f"{COMPANION_URL}/api/version",  # über den Companion bis zu MeTube: beide müssen laufen
         "icon": "youtube",
-        "subtitle": "MeTube Companion · Videos & Audio",
+        "subtitle": "Zeitplan, Warteliste & Downloads · Videos & Audio",
         "folder": "YouTube",
     },
     {
@@ -72,17 +72,6 @@ SERVICES: List[Dict[str, Any]] = [
         "icon": "book",
         "subtitle": "Freie E-Books · Project Gutenberg",
         "folder": "Buecher",
-    },
-    {
-        "id": "metube",
-        "name": "MeTube",
-        "group": "system",
-        "port": 8081,
-        "ts_port": 8081,
-        "probe_url": f"{METUBE_URL}/version",
-        "icon": "download",
-        "subtitle": "yt-dlp Download-Warteschlange & Verlauf",
-        "folder": "YouTube",
     },
     {
         "id": "syncthing",
@@ -341,7 +330,35 @@ async def _background_loop() -> None:
                 pass
             last_sort = now
 
+        try:
+            await _sync_upload_dates()
+        except Exception:
+            pass
+
+        try:
+            async with _plan_lock:
+                await _yt_plan_tick()
+        except Exception as exc:  # Zeitplan darf den Hub nie anhalten
+            print(f"YouTube-Zeitplan: {exc}", flush=True)
+
         await asyncio.sleep(60)
+
+
+async def _sync_upload_dates() -> None:
+    """Upload-Datum auch für heruntergeladene Videos holen und als Datei in den YouTube-Ordner
+    legen: Syncthing bringt sie aufs Handy, die App zeigt das Datum an."""
+    local_ids = [v["id"] for v in await asyncio.to_thread(_laptop_local)]
+    dates = await _fill_upload_dates(local_ids)
+    target = MEDIA_ROOT / "YouTube" / ".offlinemedia-upload-dates.json"
+    payload = json.dumps(dict(sorted(dates.items())), indent=0) + "\n"
+    try:
+        if target.read_text(encoding="utf-8") == payload:
+            return
+    except OSError:
+        pass
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    tmp.replace(target)
 
 
 @asynccontextmanager
@@ -695,26 +712,7 @@ def _collect_local_state_sync() -> Dict[str, Any]:
     }
 
 
-BLOCK_MARKERS = ("HTTP Error 429", "Too Many Requests", "confirm you", "not a bot", "rate-limited")
-GUARD_STATE_FILE = DATA_DIR / "download-guard.json"
-
-
-def _read_guard_state() -> Optional[Dict[str, Any]]:
-    if not GUARD_STATE_FILE.exists():
-        return None
-    try:
-        raw = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return {
-                "last_block": float(raw.get("last_block") or 0),
-                "last_retry": float(raw.get("last_retry") or 0),
-                "next_retry_at": float(raw.get("next_retry_at") or 0),
-                "cooldown": int(raw.get("cooldown") or 0),
-                "probe_mode": bool(raw.get("probe_mode", False)),
-            }
-    except Exception:
-        pass
-    return None
+BLOCK_MARKERS = ytplan.BLOCK_MARKERS
 
 
 def _summarize_metube(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -726,10 +724,10 @@ def _summarize_metube(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
         queue = list(queue.values())
     if isinstance(done, dict):
         done = list(done.values())
-    active = []
-    for item in queue[:6]:
+    queue_items = []
+    for item in queue:
         if isinstance(item, dict):
-            active.append(
+            queue_items.append(
                 {
                     "title": item.get("title") or item.get("url") or "Download",
                     "status": item.get("status") or "queued",
@@ -740,6 +738,7 @@ def _summarize_metube(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
                     "yt_id": _yt_id(item),
                     "url": item.get("url") or "",
                     "size": item.get("size"),
+                    "audio": item.get("download_type") == "audio",
                 }
             )
     finished_count = 0
@@ -775,8 +774,9 @@ def _summarize_metube(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
         "finished_count": finished_count,
         "error_count": error_count,
         "blocked_count": len(blocked),
-        "guard": _read_guard_state(),
-        "active": active,
+        "pending_count": len(raw.get("pending") or []),
+        "active": queue_items[:6],  # Fortschrittsbalken im Cockpit
+        "queue_items": queue_items,  # ganze Warteschlange für den Zeitplan
     }
 
 
@@ -793,10 +793,8 @@ async def health():
     return {"ok": True, "ts": time.time()}
 
 # ---------- Download-Statistik & Zeitplan ----------
-# MeTube wartet vor jedem Video zufällig 50–70 Min. (sleep_interval/max_sleep_interval in docker-compose.yml)
-METUBE_SLEEP_MIN = int(os.environ.get("METUBE_SLEEP_MIN", "3000"))
-METUBE_SLEEP_MAX = int(os.environ.get("METUBE_SLEEP_MAX", "4200"))
-METUBE_DL_ESTIMATE = 3 * 60  # grob: Laden + Zusammenfügen nach der Pause
+# Feste Startzeiten pro Tag: app/ytplan.py. Der Hub parkt neue Videos und startet sie zum Slot.
+YT_PLAN_FILE = DATA_DIR / "yt-plan.json"
 DOWNLOAD_LOG_FILE = DATA_DIR / "download-log.json"
 STAT_SOURCES = ("YouTube", "Mediathek", "Audio", "Bibliothek")
 _YT_ID_RE = re.compile(r"(?:[?&]v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})")
@@ -931,49 +929,8 @@ def _download_stats(log: Dict[str, Dict[str, Any]], days: int = 14) -> Dict[str,
         "youtube_avg7": round(sum(r["YouTube"] for r in last7) / 7, 1),
         "blocks7": sum(r["blocks"] for r in last7),
         "total": total,
-        "capacity_per_day": round(86400 / ((METUBE_SLEEP_MIN + METUBE_SLEEP_MAX) / 2 + METUBE_DL_ESTIMATE)),
+        "capacity_per_day": sum(n for _, n in ytplan.day_slots(today)),
     }
-
-
-def _guard_next(metube: Dict[str, Any]) -> Optional[float]:
-    """Frühester Zeitpunkt, an dem der Download-Wächter das nächste gesperrte Video nachschiebt."""
-    import datetime as _dt
-
-    if not metube.get("blocked_count"):
-        return None
-    g = metube.get("guard") or {}
-    t = max(time.time(), float(g.get("next_retry_at") or 0), float(g.get("last_block") or 0) + float(g.get("cooldown") or 0))
-    if metube["active"]:  # Wächter wartet, bis die Warteschlange leer ist
-        last = metube["active"][-1]
-        t = max(t, float(last.get("start_lo") or 0) + METUBE_DL_ESTIMATE)
-    dt = _dt.datetime.fromtimestamp(t)
-    if 1 <= dt.hour < 7:  # Nachtruhe des Wächters (01–07 Uhr)
-        t = dt.replace(hour=7, minute=0, second=0).timestamp()
-    return t
-
-
-def _metube_schedule(active: List[Dict[str, Any]]) -> None:
-    """Schätzt pro MeTube-Eintrag das Startfenster (frühestens/spätestens), direkt in die Einträge."""
-    tmp_dir = MEDIA_ROOT / "YouTube" / ".tmp"
-    lo = hi = time.time()
-    for i, item in enumerate(active):
-        st = item.get("status")
-        if st == "downloading" or item.get("percent") is not None:
-            item["start_lo"] = item["start_hi"] = None
-            eta = float(item.get("eta") or METUBE_DL_ESTIMATE)
-            lo = hi = time.time() + eta
-            continue
-        if st == "postprocessing" and i == 0:
-            # Pause beginnt, wenn MeTube das Vorschaubild schreibt → dessen Zeitstempel = Pausenstart
-            vid = item.get("yt_id") or ""
-            thumbs = list(tmp_dir.glob(f"*[[]{vid}[]].jpg")) if vid else []
-            begun = max((p.stat().st_mtime for p in thumbs), default=0) or time.time()
-            item["pause_since"] = begun
-            item["start_lo"], item["start_hi"] = begun + METUBE_SLEEP_MIN, begun + METUBE_SLEEP_MAX
-        else:
-            item["start_lo"], item["start_hi"] = lo + METUBE_SLEEP_MIN, hi + METUBE_SLEEP_MAX
-        lo = item["start_lo"] + METUBE_DL_ESTIMATE
-        hi = item["start_hi"] + METUBE_DL_ESTIMATE
 
 
 @app.get("/api/overview")
@@ -985,6 +942,7 @@ async def overview():
         mediathek_task = _fetch_json(client, f"{MEDIATHEK_SWIPE_URL}/api/status")
         metube_task = _fetch_json(client, f"{METUBE_URL}/history")
         local_task = asyncio.to_thread(_collect_local_state_sync)
+        phone_task = _phone_sync()
 
         results = await asyncio.gather(
             *svc_tasks,
@@ -993,6 +951,7 @@ async def overview():
             mediathek_task,
             metube_task,
             local_task,
+            phone_task,
             return_exceptions=True,
         )
 
@@ -1003,15 +962,20 @@ async def overview():
     mediathek_status = results[n + 2] if isinstance(results[n + 2], dict) else None
     metube_raw = results[n + 3] if isinstance(results[n + 3], dict) else None
     local = results[n + 4] if isinstance(results[n + 4], dict) else {}
+    phone = results[n + 5] if isinstance(results[n + 5], dict) else None
+    if phone and local.get("storage"):
+        # Soll = alle Videos/Audios im YouTube-Ordner (der geht komplett aufs Handy)
+        yt = next((f for f in local["storage"].get("folders") or [] if f.get("label") == "Videos"), {})
+        media = lambda names: sum(1 for x in names if Path(x).suffix.lower() in sorter.VIDEO_EXTS and "/." not in "/" + x)  # noqa: E731
+        local["storage"]["phone"] = {"expected": yt.get("items", 0), "missing": min(media(nd) for nd in phone["needs"]),
+                                     "connected": phone["connected"], "last_seen": phone["last_seen"]}
 
     settings = load_hub_settings()
     metube = _summarize_metube(metube_raw)
     if metube:
-        await asyncio.to_thread(_metube_schedule, metube["active"])
-        metube["guard_next"] = _guard_next(metube)
-        dates = await _fill_upload_dates([x.get("yt_id") for x in metube["active"] + metube["blocked"]] + metube["finished_ids"])
-        metube["uploaded"] = {i: dates[i] for i in [x.get("yt_id") for x in metube["active"] + metube["blocked"]] + metube["finished_ids"] if i in dates}
-        for x in metube["active"] + metube["blocked"]:
+        dates = await _fill_upload_dates([x.get("yt_id") for x in metube["queue_items"] + metube["blocked"]] + metube["finished_ids"])
+        metube["uploaded"] = {i: dates[i] for i in [x.get("yt_id") for x in metube["queue_items"] + metube["blocked"]] + metube["finished_ids"] if i in dates}
+        for x in metube["queue_items"] + metube["blocked"]:
             x["uploaded"] = dates.get(x.get("yt_id") or "")
     try:
         dl_log = await asyncio.to_thread(_update_download_log, metube_raw, mediathek_status, audio_status)
@@ -1019,9 +983,27 @@ async def overview():
         dl_log = {}
 
     stats = _download_stats(dl_log)
-    timeline = _youtube_timeline(metube)
+    known = await asyncio.to_thread(_known_yt_ids)
+    plan_state = _read_plan_state()
+    timeline = _youtube_timeline(metube_raw, plan_state, known)
+    dates = await _fill_upload_dates([e["yt_id"] for e in timeline[:12]])  # gedrosselt, nur die nächsten
+    for e in timeline:
+        e["uploaded"] = dates.get(e["yt_id"], "")
     stats["forecast"] = _youtube_forecast(timeline)
     stats["clusters"] = _youtube_clusters(timeline)
+    stats["plan_days"] = _youtube_plan_days(timeline)
+    stats["slot_of"] = {e["yt_id"]: e["at"] for e in timeline if e["yt_id"]}
+    waiting = ytplan.waiting(metube_raw or {}, plan_state, known)
+    nxt = ytplan.upcoming(time.time(), 1)
+    stats["plan_summary"] = {
+        "waiting": len(waiting),
+        "end": timeline[-1]["at"] if timeline and len(timeline) >= len(waiting) else None,
+        "next": nxt[0] if nxt else None,
+        "per_day": stats["capacity_per_day"],
+        "log": [e for e in plan_state.get("log") or [] if e["at"] > time.time() - 86400],
+    }
+    if metube:
+        metube.pop("queue_items", None)  # nicht ans Frontend schicken (kann lang sein)
     return {
         "stats": stats,
         "services": services,
@@ -1206,6 +1188,7 @@ async def metube_add(payload: MeTubeAddPayload):
         }
     if folder:
         body["folder"] = folder
+    body["auto_start"] = False  # wartet auf den nächsten Zeitplan-Slot
     async with httpx.AsyncClient(timeout=15.0) as client:
         try:
             r = await client.post(f"{METUBE_URL}/add", json=body)
@@ -1294,34 +1277,33 @@ async def upload(request: Request, name: str, folder: Optional[str] = Query(defa
     return {"ok": True, "folder": sorted_into, "name": dest.name}
 
 
-def _youtube_timeline(metube: Optional[Dict[str, Any]], days: int = 7) -> List[Dict[str, Any]]:
-    """Grobe Prognose pro Video: wann es fertig wird (Laptop wach angenommen).
+def _youtube_timeline(metube_raw: Optional[Dict[str, Any]], state: Dict[str, Any], known: set, days: int = 2) -> List[Dict[str, Any]]:
+    """Exakter Plan: wartende Videos der Reihe nach auf die festen Slots verteilt (heute bis übermorgen)."""
+    items = ytplan.waiting(metube_raw or {}, state, known)
+    out: List[Dict[str, Any]] = []
+    for at, n in ytplan.upcoming(time.time(), days):
+        for x in items[len(out):len(out) + n]:
+            out.append({"at": at, "n": n, "title": x.get("title") or x.get("url"), "folder": x.get("folder") or "",
+                        "audio": x.get("download_type") == "audio", "yt_id": ytplan.yt_id(x)})
+        if len(out) >= len(items):
+            break
+    return out
 
-    Warteschlange: geschätzte Startfenster. Danach die gesperrten Videos über den Wächter:
-    1 Video ≈ Ø-Pause + Laden + ~14 Min. Wächter-Takt, nicht zwischen 01 und 07 Uhr nachgeschoben.
-    """
+
+def _youtube_plan_days(timeline: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Zeitplan pro Tag: Anzahl, Ordner-Übersicht und alle Videos mit geschätzter Uhrzeit."""
+    import collections
     import datetime as _dt
 
-    if not metube:
-        return []
-    out: List[Dict[str, Any]] = []
-    t = time.time()
-    for item in metube.get("active") or []:
-        lo, hi = item.get("start_lo"), item.get("start_hi")
-        t = ((lo + hi) / 2 if lo and hi else t) + METUBE_DL_ESTIMATE
-        out.append({"at": t, "title": item.get("title"), "folder": item.get("folder") or "", "uploaded": item.get("uploaded")})
-    t = max(t, float(metube.get("guard_next") or t))
-    step = (METUBE_SLEEP_MIN + METUBE_SLEEP_MAX) / 2 + METUBE_DL_ESTIMATE + 14 * 60
-    horizon = time.time() + days * 86400
-    for item in metube.get("blocked") or []:
-        dt = _dt.datetime.fromtimestamp(t)
-        if 1 <= dt.hour < 7:
-            t = dt.replace(hour=7, minute=0, second=0).timestamp()
-        t += step
-        if t > horizon:
-            break
-        out.append({"at": t, **item})
-    return out
+    days: Dict[str, Dict[str, Any]] = {}
+    for e in timeline:
+        d = days.setdefault(_dt.date.fromtimestamp(e["at"]).isoformat(), {"videos": [], "folders": collections.Counter()})
+        d["folders"][e.get("folder") or ("YouTube Audio" if e.get("audio") else "Unsortiert")] += 1
+        d["videos"].append({k: e.get(k) for k in ("at", "title", "folder", "uploaded", "audio")})
+    return [
+        {"date": k, "count": len(v["videos"]), "folders": v["folders"].most_common(), "videos": v["videos"]}
+        for k, v in sorted(days.items())
+    ]
 
 
 def _youtube_forecast(timeline: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1333,19 +1315,21 @@ def _youtube_forecast(timeline: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _youtube_clusters(timeline: List[Dict[str, Any]], limit: int = 8) -> List[Dict[str, Any]]:
-    """Aufeinanderfolgende Videos desselben Ordners = ein Cluster mit Zeitfenster."""
+    """Ein Cluster = ein Slot: feste Startzeit, Ordner und Videos."""
     out: List[Dict[str, Any]] = []
     for e in timeline:
-        v = {"title": e["title"], "uploaded": e.get("uploaded")}
-        if out and out[-1]["folder"] == e["folder"]:
-            c = out[-1]
-            c["count"] += 1
-            c["end"] = e["at"]
-            c["videos"].append(v)
-        elif len(out) < limit:
-            out.append({"folder": e["folder"], "count": 1, "start": e["at"], "end": e["at"], "videos": [v]})
-        else:
-            break
+        if not out or out[-1]["start"] != e["at"]:
+            if len(out) == limit:
+                break
+            out.append({"start": e["at"], "end": e["at"], "count": 0, "folders": [], "videos": []})
+        c = out[-1]
+        c["count"] += 1
+        c["videos"].append({"title": e["title"], "uploaded": e.get("uploaded")})
+        f = e["folder"] or ("YouTube Audio" if e.get("audio") else "Unsortiert")
+        if f not in c["folders"]:
+            c["folders"].append(f)
+    for c in out:
+        c["folder"] = " · ".join(c.pop("folders"))
     return out
 
 
@@ -1358,7 +1342,15 @@ async def youtube_plan():
         "now": time.time(),
         "queue": (data["metube"] or {}).get("active", []),
         "blocked": (data["metube"] or {}).get("blocked_count", 0),
-        "guard_next": (data["metube"] or {}).get("guard_next"),
+        "pending": stats["plan_summary"]["waiting"],
+        "next": stats["plan_summary"]["next"],
+        "log": stats["plan_summary"]["log"],
+        "slot_of": stats["slot_of"],
+        # Am Handy oder Laptop geschaut (.offlinemedia-events.json): der Companion legt sie nach unten
+        "watched": sorted(k for k, v in _read_events().items() if isinstance(v, dict) and v.get("watched")),
+        # Eigene Warteliste (noch nicht in MeTube): der Companion zeigt sie mit „Jetzt laden“
+        "backlog": [{"url": x.get("url"), "title": x.get("title"), "folder": x.get("folder", "")}
+                    for x in (_read_plan_state().get("backlog") or []) if x.get("url")],
         "forecast": stats["forecast"],
         "clusters": stats["clusters"],
         "uploaded": (data["metube"] or {}).get("uploaded", {}),
@@ -1369,3 +1361,279 @@ async def youtube_plan():
         "blocks7": stats["blocks7"],
         "days": [{"date": r["date"], "count": r["YouTube"], "blocks": r["blocks"]} for r in stats["days"]],
     }
+
+
+@app.post("/api/youtube-plan/now")
+async def youtube_plan_now(request: Request):
+    """Ein Video aus der Warteliste sofort laden (Companion-Knopf „Jetzt laden“)."""
+    url = str((await request.json()).get("url") or "")
+    async with _plan_lock:
+        state = _read_plan_state()
+        item = next((x for x in state.get("backlog") or [] if x.get("url") == url), None)
+        if not item:
+            raise HTTPException(status_code=404, detail="Nicht (mehr) in der Warteliste.")
+        state["backlog"] = [x for x in state["backlog"] if x.get("url") != url]
+        _write_plan_state(state)
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            body = {k: v for k, v in item.items() if k != "title"}
+            r = await client.post(f"{METUBE_URL}/add", json=dict(body, auto_start=True))
+        res = r.json() if r.status_code == 200 else {"status": "error", "msg": r.text}
+        if res.get("status") != "ok" and not str(res.get("msg", "")).startswith("Already"):
+            state["backlog"] = [item] + state["backlog"]  # nichts verlieren
+            _write_plan_state(state)
+            raise HTTPException(status_code=502, detail=str(res.get("msg") or "MeTube hat abgelehnt."))
+    return {"status": "ok"}
+
+
+# ---------- Am Laptop schauen ----------
+# Geschaut + Bewertung landen in derselben Datei wie am Handy (.offlinemedia-events.json);
+# die MeTube-Companion-Erweiterung in Brave meldet sie von dort an YouTube.
+YT_DIR = MEDIA_ROOT / "YouTube"
+EVENTS_FILE = YT_DIR / ".offlinemedia-events.json"
+_LAPTOP_EXTS = {".mp4", ".m4v", ".webm", ".mkv", ".m4a", ".mp3", ".opus"}
+_FILE_ID_RE = re.compile(r"\[([A-Za-z0-9_-]{11})\]$")
+_events_lock = asyncio.Lock()
+
+
+def _read_events() -> Dict[str, Any]:
+    try:
+        raw = json.loads(EVENTS_FILE.read_text(encoding="utf-8"))
+        ev = raw.get("events") if isinstance(raw, dict) else None
+        return ev if isinstance(ev, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _laptop_local() -> List[Dict[str, Any]]:
+    out = []
+    for f in YT_DIR.glob("*/*"):
+        if f.parent.name.startswith(".") or f.name.startswith(".") or f.suffix.lower() not in _LAPTOP_EXTS:
+            continue
+        m = _FILE_ID_RE.search(f.stem)
+        if not m or ".syncthing." in f.name or re.search(r"\.f\d+$", f.stem):
+            continue
+        st = f.stat()
+        thumb = next((t for t in (f.with_suffix(".jpg"), f.with_suffix(".webp")) if t.is_file()), None)
+        out.append({"thumb": str(thumb.relative_to(YT_DIR)) if thumb else "", "id": m.group(1), "title": _FILE_ID_RE.sub("", f.stem).strip(), "folder": f.parent.name,
+                    "path": str(f.relative_to(YT_DIR)), "audio": f.suffix.lower() in {".m4a", ".mp3", ".opus"},
+                    "mtime": st.st_mtime})
+    return out
+
+
+async def _phone_sync() -> Optional[Dict[str, Any]]:
+    """Handy-Stand im YouTube-Ordner laut Syncthing, None = unbekannt.
+
+    needs: pro Gerät die Dateien, die ihm laut seinem letzten Index noch fehlen (remoteneed).
+    Nicht „availability“: die listet nur gerade verbundene Geräte, dann wäre bei Handy offline alles „nicht drauf“.
+    """
+    import datetime as _dt
+    import xml.etree.ElementTree as ET
+
+    try:
+        key = ET.parse("/syncthing/config.xml").getroot().findtext("gui/apikey") or ""
+    except (OSError, ET.ParseError):
+        return None
+    if not key:
+        return None
+    async with httpx.AsyncClient(base_url=SYNCTHING_URL, headers={"X-API-Key": key}, timeout=20.0) as client:
+        try:
+            me = (await client.get("/rest/system/status")).json().get("myID")
+            folder = (await client.get("/rest/config/folders/youtube")).json()
+            devs = [d["deviceID"] for d in folder.get("devices") or [] if d.get("deviceID") != me]
+            conns = (await client.get("/rest/system/connections")).json().get("connections") or {}
+            seen = (await client.get("/rest/stats/device")).json()
+            needs = []
+            for dev in devs:
+                r = await client.get("/rest/db/remoteneed", params={"folder": "youtube", "device": dev, "perpage": 100000})
+                needs.append({f.get("name") for f in r.json().get("files") or []})
+        except (httpx.HTTPError, ValueError, KeyError):
+            return None
+    if not devs:
+        return None
+    last = max((_dt.datetime.fromisoformat(seen.get(d, {}).get("lastSeen", "1970-01-01T00:00:00+00:00")).timestamp() for d in devs), default=0)
+    return {"needs": needs, "connected": any((conns.get(d) or {}).get("connected") for d in devs),
+            "last_seen": last if last > 86400 else None}
+
+
+async def _on_phone(paths: List[str]) -> Dict[str, Optional[bool]]:
+    """Pro Datei: liegt sie schon auf dem Handy? Fehlt im Ergebnis = unbekannt."""
+    st = await _phone_sync()
+    if not st:
+        return {}
+    return {p: any(p not in need for need in st["needs"]) for p in paths}
+
+
+# ---------- YouTube-Zeitplan ausführen (Logik: app/ytplan.py) ----------
+def _known_yt_ids() -> set:
+    """Schon geladen oder geschaut: diese IDs werden nie wieder geladen."""
+    ids = {v["id"] for v in _laptop_local()}
+    ids |= {k for k, v in _read_events().items() if isinstance(v, dict) and v.get("watched")}
+    try:
+        ids |= {ln.split("\t", 1)[0].strip() for ln in (YT_DIR / ".downloaded-ids.txt").read_text(encoding="utf-8").splitlines()}
+    except OSError:
+        pass
+    return ids
+
+
+_plan_lock = asyncio.Lock()  # Tick und „Jetzt laden“ schreiben dieselbe Warteliste
+
+
+def _read_plan_state() -> Dict[str, Any]:
+    try:
+        return json.loads(YT_PLAN_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_plan_state(state: Dict[str, Any]) -> None:
+    YT_PLAN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = YT_PLAN_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(YT_PLAN_FILE)
+
+
+async def _yt_plan_tick() -> None:
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        hist = await _fetch_json(client, f"{METUBE_URL}/history", timeout=10.0)
+        if not hist:
+            return
+        known = await asyncio.to_thread(_known_yt_ids)
+        state, act = ytplan.tick(hist, _read_plan_state(), time.time(), known)
+        _write_plan_state(state)  # erst speichern: geparkte Videos stehen sicher in der Warteliste
+
+        async def post(path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+            r = await client.post(f"{METUBE_URL}{path}", json=body)
+            return r.json() if r.status_code == 200 else {"status": "error", "msg": r.text}
+
+        if act["drop"]:
+            await post("/delete", {"ids": act["drop"], "where": "queue"})
+        if act["undone"]:
+            await post("/delete", {"ids": act["undone"], "where": "done"})
+        if act["start"]:
+            await post("/start", {"ids": act["start"]})
+        failed = []
+        for b in act["add"]:
+            try:
+                res = await post("/add", {k: v for k, v in b.items() if k != "title"})
+            except httpx.HTTPError as exc:
+                res = {"status": "error", "msg": str(exc)}
+            if res.get("status") != "ok" and not str(res.get("msg", "")).startswith("Already"):
+                failed.append({k: v for k, v in b.items() if k != "auto_start"})
+        if failed:  # zurück an den Anfang der Warteliste, nächster Slot versucht es erneut
+            state["backlog"] = failed + state.get("backlog", [])
+            _write_plan_state(state)
+        if act["drip"]:
+            b = act["drip"]
+            try:
+                res = await post("/add", {k: v for k, v in b.items() if k != "title"})
+            except httpx.HTTPError as exc:
+                res = {"status": "error", "msg": str(exc)}
+            msg = str(res.get("msg", ""))
+            if res.get("status") == "ok" or msg.startswith("Already") or not any(m in msg for m in ytplan.BLOCK_MARKERS + ytplan.NET_MARKERS):
+                # angelegt, schon da oder endgültig kaputt (privat, gelöscht …) → aus der Warteliste
+                state["backlog"] = [x for x in state["backlog"] if x.get("url") != b["url"]]
+                if res.get("status") != "ok" and not msg.startswith("Already"):
+                    print(f"YouTube-Zeitplan: verworfen ({msg[:120]}): {b.get('title')}", flush=True)
+            else:  # Sperre/Netz: drinlassen, 1 Std. Pause
+                state["next_drip"] = time.time() + 3600
+            _write_plan_state(state)
+        if act["start"] or act["add"]:
+            print(f"YouTube-Zeitplan: {len(act['start']) + len(act['add']) - len(failed)} Videos gestartet", flush=True)
+
+
+@app.get("/laptop")
+async def laptop_page():
+    return FileResponse(str(STATIC_DIR / "laptop.html"))
+
+
+@app.get("/api/laptop/videos")
+async def laptop_videos():
+    events = _read_events()
+    local = await asyncio.to_thread(_laptop_local)
+    async with httpx.AsyncClient() as client:
+        hist = await _fetch_json(client, f"{METUBE_URL}/history", timeout=8.0) or {}
+    have = {v["id"] for v in local}
+    queued = []
+    plan_state = _read_plan_state()
+    waiting = (hist.get("queue") or []) + ytplan.waiting(hist, plan_state, set())
+    for item in waiting:
+        vid = _yt_id(item)
+        if len(vid) == 11 and vid not in have and not (events.get(vid) or {}).get("watched"):
+            have.add(vid)
+            queued.append({"id": vid, "title": item.get("title") or vid, "folder": item.get("folder") or "",
+                           "audio": item.get("download_type") == "audio"})
+    try:
+        dates = json.loads(UPLOAD_DATES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        dates = {}
+    phone = await _on_phone([v["path"] for v in local])
+    for v in local:
+        v["on_phone"] = phone.get(v["path"])
+    for v in local + queued:
+        v["uploaded"] = dates.get(v["id"], "")
+        ev = events.get(v["id"]) or {}
+        v["watched"] = bool(ev.get("watched"))
+        v["rating"] = ev.get("rating") or ""
+    local.sort(key=lambda v: (v["watched"], -v["mtime"]))
+    return {"local": local, "queued": queued}
+
+
+@app.get("/api/laptop/file")
+async def laptop_file(p: str):
+    f = (YT_DIR / p).resolve()
+    if not f.is_file() or YT_DIR.resolve() not in f.parents or f.suffix.lower() not in _LAPTOP_EXTS | {".jpg", ".webp"}:
+        raise HTTPException(404, "Datei nicht gefunden")
+    return FileResponse(str(f))  # Starlette beantwortet Range-Anfragen → Spulen geht
+
+
+@app.get("/api/laptop/ytthumb/{vid}")
+async def laptop_ytthumb(vid: str):
+    """Vorschaubild über den Server holen: der Browser blockiert i.ytimg.com teils als Tracker."""
+    from fastapi.responses import Response
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+        raise HTTPException(400, "Ungültige Video-ID")
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        r = await client.get(f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg")
+    if r.status_code != 200:
+        raise HTTPException(404, "Kein Vorschaubild")
+    return Response(r.content, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=604800"})
+
+
+class LaptopRating(BaseModel):
+    id: str
+    title: str = ""
+    rating: str = "neutral"
+
+
+@app.post("/api/laptop/watched")
+async def laptop_watched(body: LaptopRating):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", body.id) or body.rating not in ("like", "neutral", "dislike"):
+        raise HTTPException(400, "Ungültige Video-ID oder Bewertung")
+    # ponytail: Handy schreibt dieselbe Datei per Syncthing; gleichzeitige Änderung → Syncthing-Konfliktdatei
+    async with _events_lock:
+        try:
+            root = json.loads(EVENTS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            root = {}
+        if not isinstance(root.get("events"), dict):
+            root["events"] = {}
+        root["version"] = 1
+        root["events"][body.id] = {"videoId": body.id, "title": body.title, "watched": True,
+                                   "rating": body.rating, "updatedAt": int(time.time() * 1000)}
+        tmp = EVENTS_FILE.with_name(EVENTS_FILE.name + ".laptop.tmp")
+        tmp.write_text(json.dumps(root, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(EVENTS_FILE)
+    # Steht es noch in der MeTube-Warteschlange → raus, muss nicht mehr geladen werden
+    removed = False
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        hist = await _fetch_json(client, f"{METUBE_URL}/history", timeout=8.0) or {}
+        # where=queue storniert auch pending; die eigene Warteliste räumt der Zeitplan (gilt jetzt als geschaut)
+        items = (hist.get("queue") or []) + (hist.get("pending") or [])
+        urls = [i.get("url") for i in items if _yt_id(i) == body.id and i.get("url")]
+        if urls:
+            try:
+                r = await client.post(f"{METUBE_URL}/delete", json={"ids": urls, "where": "queue"})
+                removed = r.status_code == 200
+            except httpx.HTTPError:
+                pass
+    return {"ok": True, "removed_from_queue": removed}

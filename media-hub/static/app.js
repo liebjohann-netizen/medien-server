@@ -43,7 +43,7 @@
     const sum = (r) => stats.sources.reduce((a, s) => a + (r[s] || 0), 0);
     set("statYtToday", String(days.length ? days[days.length - 1].YouTube : 0));
     set("statYtAvg", String(stats.youtube_avg7).replace(".", ","));
-    set("statYtCap", `max. ~${stats.capacity_per_day}/Tag möglich`);
+    set("statYtCap", `heute ${stats.capacity_per_day} geplant`);
     set("statAllToday", String(stats.today));
     set("statAllSub", `gestern ${stats.yesterday} · Ø ${String(stats.avg7).replace(".", ",")}/Tag`);
     set("statBlocks", String(stats.blocks7));
@@ -51,31 +51,40 @@
     set("statTotalSub", stats.sources.map((s) => `${s} ${stats.total[s] || 0}`).join(" · "));
     document.getElementById("statTotalSub").title = document.getElementById("statTotalSub").textContent;
 
-    const fc = stats.forecast || [];
-    document.getElementById("statForecast").innerHTML = fc.length
-      ? `<b>Geplant (YouTube):</b> ` +
-        fc
-          .map((f) => {
-            const d = new Date(f.date + "T12:00:00");
-            const isToday = f.date === new Date().toLocaleDateString("sv-SE");
-            return `${isToday ? "heute noch" : d.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" })} <b>${f.count}</b>`;
-          })
-          .join(" · ") +
-        ` <span class="stat-note">· Schätzung, Laptop muss wach sein</span>`
-      : "<b>Geplant (YouTube):</b> nichts in der Warteschlange";
-
-    // Nächste Cluster: aufeinanderfolgende Videos desselben Ordners mit Zeitfenster
+    // Zeitplan: Gesamtüberblick + pro Tag aufklappbar (alle Videos der Warteschlange & gesperrte)
+    const hm = (ts) => new Date(ts * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
     const when = (ts) => {
       const d = new Date(ts * 1000);
       const today = d.toDateString() === new Date().toDateString();
-      return (today ? "" : d.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" }) + " ") + fmtClock(ts);
+      return (today ? "heute" : d.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" })) + " " + hm(ts);
     };
-    document.getElementById("statClusters").innerHTML = (stats.clusters || [])
-      .map(
-        (c) => `<li><details><summary><span class="cl-time">${when(c.start)}${c.count > 1 ? " – " + fmtClock(c.end) : ""}</span>
-          <span class="cl-folder">${escHtml(c.folder || "Unsortiert")}</span><span class="cl-count">${c.count} ${c.count === 1 ? "Video" : "Videos"}</span></summary>
-          <ul>${c.videos.map((v) => `<li>${escHtml(v.title || "")}${v.uploaded ? ` <span class="cl-age">· ${uploadedText(v.uploaded)}</span>` : ""}</li>`).join("")}</ul></details></li>`
-      )
+    const ps = stats.plan_summary || {};
+    const pd = stats.plan_days || [];
+    const parts = [];
+    if (ps.waiting) {
+      parts.push(`<b>${ps.waiting}</b> warten`);
+      if (ps.next) parts.push(`nächster Start <b>${when(ps.next[0])}</b> (${ps.next[1]} Videos)`);
+      parts.push(ps.end ? `alle da <b>${when(ps.end)}</b>` : "reicht über übermorgen hinaus");
+    }
+    const skipped = (ps.log || []).filter((e) => e.skipped).map((e) => `${hm(e.at)} ${escHtml(e.skipped)}`);
+    if (skipped.length) parts.push(`ausgelassen: ${skipped.join(", ")}`);
+    document.getElementById("statForecast").innerHTML = ps.waiting
+      ? `<b>Zeitplan (YouTube):</b> ${parts.join(" · ")} <span class="stat-note">· feste Startzeiten, ca. alle 4 Std. 2–5 Videos, nachts nie</span>`
+      : `<b>Zeitplan (YouTube):</b> nichts wartet${ps.next ? ` · nächster Start ${when(ps.next[0])}` : ""}`;
+    document.getElementById("statClusters").innerHTML = pd
+      .map((day) => {
+        const d = new Date(day.date + "T12:00:00");
+        const isToday = day.date === new Date().toLocaleDateString("sv-SE");
+        const label = isToday ? "Heute" : d.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" });
+        const folders = day.folders.map(([f, n]) => `${escHtml(f)} ${n}`).join(" · ");
+        const rows = day.videos
+          .map((v) => `<li><span class="cl-clock">${hm(v.at)}</span> ${v.audio ? "🎧 " : ""}${escHtml(v.title || "")}
+            <span class="cl-age">· ${escHtml(v.folder || (v.audio ? "YouTube Audio" : "Unsortiert"))}${v.uploaded ? " · " + uploadedText(v.uploaded) : ""}</span></li>`)
+          .join("");
+        return `<li><details${isToday ? " open" : ""}><summary><span class="cl-time">${label}</span>
+          <span class="cl-folder">${folders}</span><span class="cl-count">${day.count} ${day.count === 1 ? "Video" : "Videos"}</span></summary>
+          <ul>${rows}</ul></details></li>`;
+      })
       .join("");
 
     // Gestapelte Balken, 14 Tage, eine Achse
@@ -350,14 +359,7 @@
   function guardSummaryText(metube, stats) {
     const blocked = metube?.blocked_count || 0;
     if (blocked <= 0) return "";
-    const parts = [`${blocked} Videos von YouTube gesperrt (429), Wächter reiht sie einzeln neu ein`];
-    if (metube.guard_next) parts.push(`nächstes frühestens ${fmtClock(metube.guard_next)}`);
-    const fc = stats?.forecast || [];
-    if (fc.length) {
-      const last = new Date(fc[fc.length - 1].date + "T12:00:00");
-      parts.push(`laut Plan alle da bis ${last.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" })}`);
-    }
-    return parts.join(" · ");
+    return `${blocked} Videos von YouTube gesperrt (429): kommen zurück in die Warteliste, der nächste Start fällt aus`;
   }
 
   // ---- Service Meta Helper ----
@@ -370,8 +372,12 @@
     const metube = data.metube;
 
     if (svc.id === "companion") {
-      const f = folderMap["YouTube"];
-      return f ? `${f.items} Videos` : `Port :${svc.port}`;
+      const ps = data.stats?.plan_summary || {};
+      const parts = [];
+      if (metube?.queue_count) parts.push(`${metube.queue_count} lädt`);
+      if (ps.waiting) parts.push(`${ps.waiting} warten`);
+      if (ps.next) parts.push(`nächster Start ${fmtClock(ps.next[0])}`);
+      return parts.join(" · ") || `${folderMap["YouTube"]?.items ?? 0} Videos`;
     }
     if (svc.id === "mediathek-swipe") {
       const mItems = storage.mediathek?.items ?? mediathek?.mediathek_count ?? 0;
@@ -389,16 +395,6 @@
       const b = folderMap["Buecher"];
       const cnt = b ? b.items : book?.kavita_library_count || 0;
       return `${cnt} Bücher`;
-    }
-    if (svc.id === "metube") {
-      if (metube) {
-        const parts = [];
-        if (metube.queue_count > 0) parts.push(`${metube.queue_count} in Queue`);
-        if (metube.blocked_count > 0) parts.push(`${metube.blocked_count} pausiert (429)`);
-        if (!parts.length) parts.push(`${metube.finished_count ?? metube.done_count} fertig`);
-        return parts.join(" · ");
-      }
-      return `Port :${svc.port}`;
     }
     if (svc.id === "syncthing") {
       const stv = storage.syncthing_versions;
@@ -420,7 +416,7 @@
     const meta = serviceMetaText(svc, data);
     const dotClass = svc.online ? "online" : "offline";
     const statusLabel = svc.online ? "Online" : "Offline";
-    const shortName = svc.id === "companion" ? "YouTube" : svc.name;
+    const shortName = svc.name;
 
     a.innerHTML = `
       <div class="app-top">
@@ -450,14 +446,12 @@
     const meta = serviceMetaText(svc, data);
     const dotClass = svc.online ? "online" : "offline";
     const statusLabel = svc.online ? "Online" : "Offline";
-    const warnMeta =
-      svc.id === "metube" && (data.metube?.blocked_count || 0) > 0;
 
     a.innerHTML = `
       <div class="system-icon">${iconSvg}</div>
       <div class="system-copy">
         <span class="system-name">${escHtml(svc.name)}</span>
-        <span class="system-meta${warnMeta ? " warn" : ""}">${escHtml(meta)}</span>
+        <span class="system-meta">${escHtml(meta)}</span>
       </div>
       <div class="system-right" title="${statusLabel}">
         <span class="status-dot ${dotClass}" aria-label="${statusLabel}"></span>
@@ -501,9 +495,8 @@
     // pct: 0–100 = Balken, null + running = laufender Streifen, null + !running = wartet
     const pctOf = (done, total) => (total > 0 ? Math.min(100, (done / total) * 100) : null);
     const activeItems = [];
-    const nowSec = Date.now() / 1000;
     if (metube && Array.isArray(metube.active)) {
-      metube.active.forEach((item, idx) => {
+      metube.active.forEach((item) => {
         const st = String(item.status || "").toLowerCase();
         const pct = item.percent != null ? item.percent : null;
         let meta;
@@ -514,20 +507,14 @@
           if (item.speed) parts.push(`${fmtBytes(item.speed)}/s`);
           if (item.eta) parts.push(`noch ${fmtMins(item.eta)}`);
           meta = parts.join(" · ");
-        } else if (item.pause_since) {
-          const mid = (item.start_lo + item.start_hi) / 2;
-          barPct = Math.min(100, ((nowSec - item.pause_since) / Math.max(1, mid - item.pause_since)) * 100);
-          meta = item.start_lo > nowSec
-            ? `Anti-Sperre-Pause seit ${fmtClock(item.pause_since)} · Start ${fmtClock(item.start_lo)}–${fmtClock(item.start_hi)} (in ${fmtMins(item.start_lo - nowSec)}–${fmtMins(item.start_hi - nowSec)})`
-            : `Anti-Sperre-Pause seit ${fmtClock(item.pause_since)} · Start jetzt fällig (bis ${fmtClock(item.start_hi)})`;
-        } else if (item.start_lo) {
-          meta = `Platz ${idx + 1} · Start ca. ${fmtClock(item.start_lo)}–${fmtClock(item.start_hi)}`;
+        } else if (item.started) {
+          meta = "Download ist gestartet";
         } else {
           meta = st === "downloading" ? "Lädt…" : "Warteschlange";
         }
         if (item.uploaded) meta += ` · ${uploadedText(item.uploaded)}`;
         activeItems.push({
-          source: item.folder || "MeTube",
+          source: item.folder || "YouTube",
           title: item.title,
           meta,
           pct: barPct,
@@ -568,6 +555,12 @@
     downloadsRunning = activeItems.some((it) => it.running);
     const guardNote = guardSummaryText(metube, data.stats);
     renderStats(data.stats);
+    // YouTube-Downloads werden im Companion verwaltet: alle YouTube-Links im Cockpit führen dorthin
+    const companion = services.find((s) => s.id === "companion");
+    document.querySelectorAll(".yt-open").forEach((a) => {
+      a.hidden = !companion;
+      if (companion) a.href = tileUrl(companion);
+    });
     const activeSection = document.getElementById("activeDownloadsSection");
     const activeList = document.getElementById("activeDownloadsList");
     if (activeItems.length > 0 || guardNote) {
@@ -666,6 +659,13 @@
     const phoneBytes = storage.total_media_bytes || 0;
     document.getElementById("mediaTotalLabel").textContent = fmtBytes(phoneBytes + serverOnlyBytes);
     const phonePct = phoneBytes + serverOnlyBytes > 0 ? Math.round((phoneBytes / (phoneBytes + serverOnlyBytes)) * 100) : 100;
+    const ph = storage.phone;
+    const phState = !ph ? "" : ph.missing ? `${ph.missing} fehlen noch` : "alles da";
+    const phSeen = !ph ? "" : ph.connected ? "verbunden" : ph.last_seen ? `zuletzt verbunden ${fmtClock(ph.last_seen)}` : "noch nie verbunden";
+    document.getElementById("phoneSyncLine").innerHTML = ph
+      ? `<span><b>Handy: ${ph.expected} Videos</b> · ${escHtml(phState)}</span><span>${escHtml(phSeen)}</span>`
+      : "<span>Handy-Status unbekannt (Syncthing nicht erreichbar)</span>";
+    document.getElementById("phoneSyncLine").classList.toggle("warn", !!ph?.missing);
     document.getElementById("phoneSplitLine").innerHTML =
       `<span><b>Auf dem Handy</b> ${escHtml(fmtBytes(phoneBytes))} · ${phonePct} %</span>` +
       `<span><b>Nur auf dem Server</b> ${escHtml(fmtBytes(serverOnlyBytes))}</span>`;
@@ -986,8 +986,8 @@
     const doneCnt = metube ? metube.done_count : null;
     document.getElementById("metubeClearDesc").textContent =
       doneCnt !== null
-        ? `${doneCnt} erledigte Einträge in MeTube (Dateien bleiben erhalten).`
-        : "MeTube momentan nicht erreichbar.";
+        ? `${doneCnt} erledigte YouTube-Einträge (Dateien bleiben erhalten).`
+        : "YouTube-Downloader momentan nicht erreichbar.";
     document.getElementById("btnClearMetube").disabled = !doneCnt;
 
     const btnResetAudio = document.getElementById("btnResetAudioSwipes");
@@ -1187,7 +1187,7 @@
   document.getElementById("btnClearMetube").addEventListener("click", async () => {
     try {
       await api("/api/metube/clear", { method: "POST" });
-      toast("MeTube-Verlauf geleert.");
+      toast("YouTube-Verlauf geleert.");
       loadOverview(true);
     } catch (err) {
       toast(err.message, "err");
@@ -1231,7 +1231,7 @@
       });
       input.value = "";
       const targetFolder = res?.folder || folder;
-      toast(targetFolder ? `Download gestartet → ${targetFolder}` : "Download in MeTube gestartet.");
+      toast(`Wartet auf den nächsten Start${targetFolder ? ` → ${targetFolder}` : ""} · sofort laden geht im YouTube Downloader`);
       loadOverview(true);
     } catch (err) {
       toast(err.message, "err");

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Am Laptop schauen · OfflineMedia</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="stylesheet" href="/static/style.css" />
+  <style>
+    .lp { max-width: 1400px; margin: 0 auto; padding: 20px; }
+    .lp-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+    .lp-head h1 { font-size: 22px; margin: 0; }
+    .lp-head a { color: var(--text-secondary); text-decoration: none; }
+    .lp-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .chip { background: var(--surface); color: var(--text-secondary); border: 1px solid var(--hairline); border-radius: 999px; padding: 8px 14px; font: inherit; cursor: pointer; min-height: 36px; }
+    .chip.on { background: var(--pill-bg); color: var(--pill-fg); border-color: var(--pill-bg); }
+    .lp-search { background: var(--surface); color: var(--text-primary); border: 1px solid var(--hairline); border-radius: 999px; padding: 8px 14px; font: inherit; min-width: 220px; }
+    .lp-hint { color: var(--text-muted); font-size: 13px; margin: 0 0 16px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 16px; }
+    .card { background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-lg); overflow: hidden; display: flex; flex-direction: column; }
+    .card.watched { opacity: .55; }
+    .thumb { position: relative; aspect-ratio: 16/9; background: var(--surface-elevated) center/cover no-repeat; border: 0; padding: 0; cursor: pointer; width: 100%; }
+    .thumb .badge { position: absolute; left: 8px; top: 8px; background: rgba(0,0,0,.75); color: #fff; font-size: 12px; padding: 3px 8px; border-radius: 999px; }
+    .thumb .play { position: absolute; inset: 0; display: grid; place-items: center; font-size: 40px; color: #fff; opacity: 0; transition: opacity .15s; background: rgba(0,0,0,.35); }
+    .thumb:hover .play, .thumb:focus-visible .play { opacity: 1; }
+    .info { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+    .title { font-size: 14px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .meta { font-size: 12px; color: var(--text-muted); }
+    .rate { display: flex; gap: 6px; align-items: center; margin-top: auto; padding-top: 6px; }
+    .rate span { font-size: 12px; color: var(--text-secondary); margin-right: auto; }
+    .rate button, .player-rate button { background: var(--surface-elevated); border: 1px solid var(--hairline); color: var(--text-primary); border-radius: 999px; min-width: 44px; min-height: 36px; font-size: 18px; cursor: pointer; }
+    .rate button:hover, .player-rate button:hover { border-color: var(--hairline-hover); }
+    .empty { color: var(--text-muted); padding: 40px 0; text-align: center; }
+    dialog { background: var(--bg); color: var(--text-primary); border: 1px solid var(--hairline); border-radius: var(--radius-lg); padding: 0; width: min(1200px, 96vw); }
+    dialog::backdrop { background: rgba(0,0,0,.8); }
+    dialog video, dialog audio { width: 100%; display: block; background: #000; max-height: 75vh; }
+    .player-foot { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 12px 16px; }
+    .player-foot .pt { flex: 1; min-width: 200px; font-size: 15px; }
+    .player-rate { display: flex; gap: 6px; align-items: center; }
+    .player-rate span { font-size: 13px; color: var(--text-secondary); }
+    .ico { width: 20px; height: 20px; fill: currentColor; display: block; }
+    .badge .ico, .where .ico { width: 14px; height: 14px; display: inline-block; vertical-align: -2px; }
+    .seg { display: inline-flex; border: 1px solid var(--hairline); border-radius: 999px; overflow: hidden; }
+    .seg button { background: var(--surface-elevated); border: 0; border-left: 1px solid var(--hairline); color: var(--text-primary); min-width: 52px; min-height: 40px; display: grid; place-items: center; cursor: pointer; }
+    .seg button:first-child { border-left: 0; }
+    .seg button:hover { background: var(--hairline); }
+    .where { font-size: 12px; display: flex; gap: 5px; align-items: center; }
+    .where.on { color: var(--status-ok); }
+    .where.off { color: var(--text-muted); }
+    .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--pill-bg); color: var(--pill-fg); padding: 10px 18px; border-radius: 999px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="lp">
+    <div class="lp-head">
+      <h1>Am Laptop schauen</h1>
+      <a href="/">← Zurück zum Cockpit</a>
+    </div>
+    <div class="lp-bar" style="margin-bottom:10px">
+      <button class="chip on" data-tab="local" type="button">Auf dem Server <b id="nLocal"></b></button>
+      <button class="chip" data-tab="queued" type="button">Noch nicht geladen <b id="nQueued"></b></button>
+      <button class="chip" id="showWatched" type="button" aria-pressed="false">Geschaute zeigen</button>
+      <input class="lp-search" id="q" type="search" placeholder="Suchen …" aria-label="Videos durchsuchen" />
+    </div>
+    <p class="lp-hint" id="hint"></p>
+    <div class="grid" id="grid"></div>
+  </div>
+
+  <dialog id="player">
+    <div id="media"></div>
+    <div class="player-foot">
+      <div class="pt" id="pTitle"></div>
+      <button class="chip" id="pDone" type="button">Fertig geschaut</button>
+      <div class="player-rate" id="pRate" hidden><span>Wie war's?</span></div>
+      <button class="chip" id="pClose" type="button">Schließen</button>
+    </div>
+  </dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+// Dieselben Material-Icons wie in der Handy-App (ThumbDown | HorizontalRule | ThumbUp)
+const ICON = {
+  dislike: 'M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm0 12l-4.34 4.34L12 14H3v-2l3-7h9v10zm4-12h4v12h-4z',
+  neutral: 'M4 11h16v2H4z',
+  like: 'M9 21h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.58 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2zM9 9l4.34-4.34L12 10h9v2l-3 7H9V9zM1 9h4v12H1z',
+  likeFilled: 'M1 21h4V9H1v12zm22-11c0-1.1-.9-2-2-2h-6.31l.95-4.57.03-.32c0-.41-.17-.79-.44-1.06L14.17 1 7.59 7.59C7.22 7.95 7 8.45 7 9v10c0 1.1.9 2 2 2h9c.83 0 1.54-.5 1.84-1.22l3.02-7.05c.09-.23.14-.47.14-.73v-2z',
+  dislikeFilled: 'M15 3H6c-.83 0-1.54.5-1.84 1.22l-3.02 7.05c-.09.23-.14.47-.14.73v2c0 1.1.9 2 2 2h6.31l-.95 4.57-.03.32c0 .41.17.79.44 1.06L9.83 23l6.59-6.59c.36-.36.58-.86.58-1.41V5c0-1.1-.9-2-2-2zm4 0v12h4V3h-4z',
+  phone: 'M16 1H8C6.34 1 5 2.34 5 4v16c0 1.66 1.34 3 3 3h8c1.66 0 3-1.34 3-3V4c0-1.66-1.34-3-3-3zm-2 20h-4v-1h4v1zm3.25-3H6.75V4h10.5v14z',
+  server: 'M20 18c1.1 0 1.99-.9 1.99-2L22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z',
+};
+const LABEL = { like: 'Daumen hoch', neutral: 'Neutral', dislike: 'Daumen runter' };
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'ico'); svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', ICON[name]); svg.append(path);
+  return svg;
+}
+function ratingSeg(onPick) {
+  const seg = el('div', { className: 'seg', role: 'group', ariaLabel: 'Bewertung' });
+  for (const r of ['dislike', 'neutral', 'like']) {
+    seg.append(el('button', { type: 'button', title: LABEL[r], ariaLabel: LABEL[r], onclick: () => onPick(r) }, icon(r)));
+  }
+  return seg;
+}
+const HINTS = {
+  local: 'Spielt direkt vom Server, ohne Internet. Nach dem Schauen bewerten: dann gilt es am Handy als geschaut, und Brave meldet es an YouTube.',
+  queued: 'Wartet noch auf den Download. Öffnet sich bei YouTube. Bewertest du danach, fliegt es aus der Warteschlange und wird nicht mehr geladen.',
+};
+let data = { local: [], queued: [] };
+let tab = 'local';
+let showWatched = false;
+let current = null;
+
+// "hochgeladen 06.04.2026 (vor 8 Mon.)"; wichtig zur Einordnung, gerade bei Wissenschaft
+function uploadedText(iso) {
+  if (!iso) return 'Upload-Datum wird geladen …';
+  const d = new Date(iso + 'T12:00:00');
+  const days = Math.floor((Date.now() - d) / 86400000);
+  const age = days < 1 ? 'heute' : days < 31 ? `vor ${days} T.` : days < 365 ? `vor ${Math.floor(days / 30.4)} Mon.`
+    : `vor ${(days / 365.25).toFixed(1).replace('.', ',')} J.`;
+  return `hochgeladen ${d.toLocaleDateString('de-DE')} (${age})`;
+}
+
+function toast(msg) {
+  const t = el('div', { className: 'toast', textContent: msg, role: 'status' });
+  document.body.append(t);
+  setTimeout(() => t.remove(), 3500);
+}
+
+async function load() {
+  const r = await fetch('/api/laptop/videos');
+  data = await r.json();
+  render();
+}
+
+function rateButtons(v, label) {
+  return el('div', { className: 'rate' }, el('span', { textContent: label }), ratingSeg((r) => rate(v, r)));
+}
+
+function render() {
+  $('nLocal').textContent = data.local.filter((v) => !v.watched).length;
+  $('nQueued').textContent = data.queued.length;
+  $('hint').textContent = HINTS[tab];
+  $('showWatched').hidden = tab !== 'local';
+  const q = $('q').value.trim().toLowerCase();
+  const list = data[tab].filter((v) => (showWatched || !v.watched) && (!q || (v.title + ' ' + v.folder).toLowerCase().includes(q)));
+  const grid = $('grid');
+  grid.replaceChildren();
+  if (!list.length) { grid.append(el('div', { className: 'empty', textContent: 'Nichts zu zeigen.' })); return; }
+  for (const v of list) {
+    const thumb = el('button', { className: 'thumb', type: 'button', ariaLabel: 'Abspielen: ' + v.title },
+      el('span', { className: 'play', textContent: tab === 'local' ? '▶' : '↗' }));
+    // Lokales Vorschaubild vom Server (geht offline, kein Tracker-Block); sonst YouTube
+    const img = v.thumb ? '/api/laptop/file?p=' + encodeURIComponent(v.thumb) : '/api/laptop/ytthumb/' + v.id;
+    thumb.style.backgroundImage = `url("${img}")`;
+    if (v.watched) {
+      const b = el('span', { className: 'badge', textContent: '✓ geschaut ' });
+      if (v.rating === 'like' || v.rating === 'dislike') b.append(icon(v.rating + 'Filled'));
+      thumb.append(b);
+    } else if (v.audio) thumb.append(el('span', { className: 'badge', textContent: '🎧 Audio' }));
+    const info = el('div', { className: 'info' },
+      el('div', { className: 'title', textContent: v.title, title: v.title }),
+      el('div', { className: 'meta', textContent: [uploadedText(v.uploaded), v.folder || 'Unsortiert'].filter(Boolean).join(' · ') }));
+    const card = el('div', { className: 'card' + (v.watched ? ' watched' : '') }, thumb, info);
+    if (tab === 'local') {
+      thumb.onclick = () => play(v);
+      info.append(v.on_phone === true
+        ? el('div', { className: 'where on' }, icon('phone'), 'Schon auf dem Handy')
+        : v.on_phone === false
+          ? el('div', { className: 'where off' }, icon('server'), 'Noch nicht auf dem Handy')
+          : el('div', { className: 'where off', textContent: 'Handy-Status unbekannt' }));
+    } else {
+      thumb.onclick = () => {
+        window.open('https://www.youtube.com/watch?v=' + v.id, '_blank', 'noopener');
+        if (!info.querySelector('.rate')) info.append(rateButtons(v, 'Fertig geschaut?'));
+      };
+    }
+    grid.append(card);
+  }
+}
+
+function play(v) {
+  current = v;
+  const src = '/api/laptop/file?p=' + encodeURIComponent(v.path);
+  const m = el(v.audio ? 'audio' : 'video', { src, controls: true, autoplay: true });
+  if (!v.audio && v.thumb) m.poster = '/api/laptop/file?p=' + encodeURIComponent(v.thumb);
+  $('media').replaceChildren(m);
+  $('pTitle').textContent = v.title;
+  m.addEventListener('ended', askRating);
+  $('pRate').hidden = true;
+  $('pDone').hidden = false;
+  $('player').showModal();
+}
+
+function closePlayer() {
+  $('media').replaceChildren();  // stoppt die Wiedergabe
+  if ($('player').open) $('player').close();
+}
+
+async function rate(v, rating) {
+  const r = await fetch('/api/laptop/watched', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: v.id, title: v.title, rating }),
+  });
+  if (!r.ok) { toast('Speichern fehlgeschlagen'); return; }
+  const res = await r.json();
+  v.watched = true; v.rating = rating;
+  if (tab === 'queued') data.queued = data.queued.filter((x) => x !== v);
+  toast(LABEL[rating] + ' · als geschaut gespeichert' + (res.removed_from_queue ? ', aus der Warteschlange genommen' : ''));
+  render();
+}
+
+document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('on', x === b));
+  render();
+});
+$('showWatched').onclick = () => {
+  showWatched = !showWatched;
+  $('showWatched').classList.toggle('on', showWatched);
+  $('showWatched').setAttribute('aria-pressed', showWatched);
+  render();
+};
+$('q').oninput = render;
+$('pClose').onclick = closePlayer;
+$('player').addEventListener('close', () => $('media').replaceChildren());
+// Bewerten erst nach dem Schauen: am Videoende oder per "Fertig geschaut"
+function askRating() {
+  $('pDone').hidden = true;
+  $('pRate').hidden = false;
+  $('pRate').querySelector('button')?.focus();
+}
+$('pDone').onclick = askRating;
+$('pRate').append(ratingSeg(async (r) => {
+  const v = current;
+  closePlayer();
+  if (v) await rate(v, r);
+}));
+load();
+</script>
+</body>
+</html>

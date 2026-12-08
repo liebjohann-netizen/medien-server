@@ -22,9 +22,12 @@ git clone <dieses Repo> ~/medien-server && cd ~/medien-server
 cp .env.example .env            # Tailscale-Domain eintragen (oder leer lassen)
 docker compose up -d
 cp scripts/systemd/* ~/.config/systemd/user/
-systemctl --user enable --now auto-sort-media.timer download-guard.timer serien-puffer.timer umwandlung-live.service
+systemctl --user enable --now auto-sort-media.timer serien-puffer.timer umwandlung-live.service
 ```
 Medien liegen in `~/Medien/{YouTube,Podcasts,Hoerbuecher,Buecher}`. Serien gehören nach `~/Medien/YouTube/Serien/<Serienname>/`, mit `S01E01 - ` vor dem Dateinamen. OfflineMedia zeigt sie dann in eigener Rubrik, in Folgenreihenfolge und nie beim Zufalls-Button.
+
+### YouTube-Zeitplan
+Neue YouTube-Videos laden nicht sofort: sie warten, und das Cockpit startet sie zu festen Zeiten, etwa alle 4 Std. 2–5 Stück (meist 3), nie nachts. Der Plan wird pro Datum berechnet und steht damit im Voraus fest (`media-hub/app/ytplan.py`, Wachfenster per `YT_WAKE=08:30-22:30`). Geschaute oder schon geladene Videos lädt er nie ein zweites Mal. Nach einer YouTube-Sperre (429) fällt der nächste Start aus.
 
 Läuft `scripts/webm-to-mp4.sh`, zeigt http://localhost:8086 live, wie weit die Umwandlung ist (Balken pro Datei und gesamt).
 

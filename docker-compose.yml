@@ -9,18 +9,18 @@ services:
       - OUTPUT_TEMPLATE=%(title)s [%(id)s].%(ext)s
       - TEMP_DIR=/downloads/.tmp
       - DELETE_FILE_ON_TRASHCAN=ask
-      - MAX_CONCURRENT_DOWNLOADS=1
+      - MAX_CONCURRENT_DOWNLOADS=1 # Videos eines Zeitplan-Slots laufen nacheinander
       - YTDL_OPTIONS_PRESETS={"text":{"ignoreerrors":true}}
       - YTDL_NIGHTLY_UPDATE_TIME=04:00
       - TZ=Europe/Berlin
       - PUID=1000
       - PGID=1000
-      # YouTube-Vorschaubild als <Titel>.jpg neben das Video legen + Schutz vor YouTube-Sperren:
-      # vor jedem Download 50–70 Min. Pause (≈ 3 Videos pro 3 Std.). Gesperrte Downloads reiht
-      # scripts/download-guard.py nach einer Abkühlzeit wieder ein.
+      # YouTube-Vorschaubild als <Titel>.jpg neben das Video legen. Wann geladen wird, entscheidet der
+      # Tages-Zeitplan im media-hub (app/ytplan.py): neue Videos warten als „pending“, ca. alle 4 Std.
+      # startet der Hub 2–5 davon; zwischen den Videos eines Slots 1–4 Min. Pause wie beim Klicken.
       # H.264 + AAC als MP4 (und M4A für Audio) bevorzugen: läuft auf iPad/Laptop/TV
       # hardwarebeschleunigt und springt beim WLAN-Streamen sofort (AV1/WebM war dort quälend langsam).
-      - 'YTDL_OPTIONS={"format_sort":["vcodec:h264","acodec:m4a","ext:mp4:m4a"],"merge_output_format":"mp4","writethumbnail":true,"sleep_interval":3000,"max_sleep_interval":4200,"sleep_interval_requests":2,"postprocessors":[{"key":"FFmpegThumbnailsConvertor","format":"jpg","when":"before_dl"}]}'
+      - 'YTDL_OPTIONS={"format_sort":["vcodec:h264","acodec:m4a","ext:mp4:m4a"],"merge_output_format":"mp4","writethumbnail":true,"sleep_interval":60,"max_sleep_interval":240,"sleep_interval_requests":2,"postprocessors":[{"key":"FFmpegThumbnailsConvertor","format":"jpg","when":"before_dl"}]}'
     ports:
       - "127.0.0.1:8081:8081"
     restart: unless-stopped
@@ -94,9 +94,11 @@ services:
     volumes:
       - ./media-hub/state:/data
       - ${MEDIEN_DIR:-${HOME}/Medien}:/medien
+      - ./data/syncthing:/syncthing:ro # API-Key: welche Videos liegen schon auf dem Handy?
     environment:
       - TZ=Europe/Berlin
       - AUDIO_SWIPE_URL=http://audio-swipe:8083
+      - YT_WAKE=08:30-22:30 # YouTube-Zeitplan: Startzeiten nur in diesem Fenster (an den eigenen Schlaf anpassen)
     restart: unless-stopped
 
   syncthing: # Automatischer Datei-Sync zum Handy (OfflineMedia) → http://localhost:8384
