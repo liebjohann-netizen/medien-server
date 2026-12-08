@@ -1,0 +1,6 @@
+[Unit]
+Description=Nutzer-Sync: Hardlink-Verteilung für weitere OfflineMedia-Nutzer
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/medien-server/scripts/nutzer-sync.py sync

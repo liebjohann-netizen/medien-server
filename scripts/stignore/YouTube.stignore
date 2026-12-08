@@ -2,6 +2,7 @@
 .tmp
 .metube
 .downloaded-ids.txt
+.downloaded-mediathek-ids.txt
 .watched-ids.json
 .southpark-queue.json
 *.trickplay
@@ -10,3 +11,4 @@
 *.part
 *.ytdl
 .serie.json
+.channel-cache.json

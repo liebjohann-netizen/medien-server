@@ -20,6 +20,11 @@ from pathlib import Path
 BUECHER_DIR = Path.home() / "Medien" / "Buecher"
 YOUTUBE_DIR = Path.home() / "Medien" / "YouTube"
 BOOKS_META_FILE = BUECHER_DIR / ".books-meta.json"
+BOOKS_ARCHIVE_FILE = BUECHER_DIR / ".downloaded-ids.txt"
+YOUTUBE_ARCHIVE_FILE = YOUTUBE_DIR / ".downloaded-ids.txt"
+BOOK_CODE_RE = re.compile(r"\[((?:pg|bk)-[a-z0-9]+)\]", re.I)
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+HTML_SKIP_RE = re.compile(r"<(?:script|style)[^>]*>.*?</(?:script|style)>", re.I | re.S)
 
 BOOK_GENRES = {
     "Sci-Fi & Utopien",
@@ -44,6 +49,14 @@ BOOK_GENRES = {
 VIDEO_EXTS = {".webm", ".mp4", ".mkv", ".m4v", ".mov"}
 AUDIO_EXTS = {".mp3", ".m4a", ".m4b", ".opus", ".ogg", ".flac", ".wav", ".aac"}
 YOUTUBE_AUDIO_CATEGORY = "YouTube Audio"
+CHANNEL_CACHE_FILE = YOUTUBE_DIR / ".channel-cache.json"
+PROTECTED_YT_FOLDERS = {"Serien", "Studyflix", "Mediathek", "YouTube Audio"}
+TOPIC_YT_FOLDERS = {
+    "Dokus", "Wissenschaft", "Self-Help", "Technik & KI", "Gaming",
+    "Anime & Kurzfilme", "Umwelt", "Geschichte & Politik", "Wirtschaft", "Musik",
+}
+YT_ID_RE = re.compile(r"\[([\w-]{11})\]$")
+ALWAYS_CHANNEL_FOLDERS = {"Vsauce", "Simplicissimus", "Kurzgesagt", "Veritasium", "Ken", "Studyflix"}
 BOOK_EXTS = {".epub", ".pdf"}
 MIN_FILE_AGE_SECS = 30  # avoid touching files still being written by MeTube
 
@@ -132,13 +145,45 @@ def fetch_gutenberg_summary(gid: str) -> str:
     return ""
 
 
-def read_epub_meta(epub_path: Path) -> tuple[list[str], str, str, str | None]:
+def estimate_epub_reading(z: zipfile.ZipFile) -> tuple[int, int]:
+    """Estimates paperback page count (~1800 text chars/page) and reading minutes (~45 pages/h)."""
+    total_chars = 0
+    for name in z.namelist():
+        low = name.lower()
+        if not low.endswith((".xhtml", ".html", ".htm")):
+            continue
+        if any(k in low for k in ("toc.", "nav.", "cover.")):
+            continue
+        try:
+            raw = z.read(name).decode("utf-8", "ignore")
+            raw = HTML_SKIP_RE.sub(" ", raw)
+            text = HTML_TAG_RE.sub(" ", raw)
+            text = re.sub(r"\s+", " ", text).strip()
+            total_chars += len(text)
+        except Exception:
+            continue
+    if total_chars < 500:
+        return 0, 0
+    pages = max(5, round(total_chars / 1800))
+    read_mins = max(5, round((pages / 45.0) * 60))
+    return pages, read_mins
+
+
+def read_epub_meta(epub_path: Path, compute_length: bool = True) -> tuple[list[str], str, str, str | None, int, int]:
     subjs: list[str] = []
     lang = "en"
     desc = ""
     gid: str | None = None
+    pages = 0
+    read_mins = 0
+    # Check filename/parent folder for explicit [pg-1234] code first
+    for probe in (epub_path.stem, epub_path.parent.name):
+        m_code = re.search(r"\[pg-(\d+)\]", probe, re.I)
+        if m_code:
+            gid = m_code.group(1)
+            break
     if epub_path.suffix.lower() != ".epub":
-        return subjs, lang, desc, gid  # PDFs: genre from the title only
+        return subjs, lang, desc, gid, pages, read_mins  # PDFs: genre from the title only
     try:
         with zipfile.ZipFile(epub_path) as z:
             opf = next((n for n in z.namelist() if n.endswith(".opf")), None)
@@ -153,18 +198,37 @@ def read_epub_meta(epub_path: Path) -> tuple[list[str], str, str, str | None]:
                 descs = [e.text.strip() for e in root.findall(".//dc:description", ns) if e.text and e.text.strip()]
                 if descs:
                     desc = _clean_summary(re.sub(r"<[^>]+>", " ", descs[0]))
-                m = re.search(r"gutenberg\.org/(?:ebooks/|files/)?(\d+)", opf_bytes.decode("utf-8", "ignore"))
-                if m:
-                    gid = m.group(1)
+                if not gid:
+                    m = re.search(r"gutenberg\.org/(?:ebooks/|files/)?(\d+)", opf_bytes.decode("utf-8", "ignore"))
+                    if m:
+                        gid = m.group(1)
+            if compute_length:
+                pages, read_mins = estimate_epub_reading(z)
     except Exception:
         pass
-    return subjs, lang, desc, gid
+    return subjs, lang, desc, gid, pages, read_mins
 
 
-def build_meta_entry(book_path: Path, genre: str, subjs: list[str], lang: str, desc: str, gid: str | None, fetch_online: bool = True) -> dict:
+def build_meta_entry(
+    book_path: Path,
+    genre: str,
+    subjs: list[str],
+    lang: str,
+    desc: str,
+    gid: str | None,
+    pages: int = 0,
+    read_mins: int = 0,
+    fetch_online: bool = True,
+) -> dict:
     if not desc and gid and fetch_online:
         desc = fetch_gutenberg_summary(gid)
     entry: dict = {"genre": genre, "lang": lang}
+    if gid:
+        entry["id"] = f"pg-{gid}"
+    if pages > 0:
+        entry["pages"] = pages
+    if read_mins > 0:
+        entry["read_mins"] = read_mins
     clean_subjs = _clean_subjects(subjs)
     if clean_subjs:
         entry["subjects"] = clean_subjs
@@ -195,14 +259,14 @@ def sort_new_books() -> int:
         if f.is_file() and f.suffix.lower() in BOOK_EXTS:
             if now - f.stat().st_mtime < MIN_FILE_AGE_SECS:
                 continue
-            subjs, lang, desc, gid = read_epub_meta(f)
+            subjs, lang, desc, gid, pages, read_mins = read_epub_meta(f)
             genre = classify_book(f.stem, subjs)
             target_dir = BUECHER_DIR / genre / f.stem
             target_dir.mkdir(parents=True, exist_ok=True)
             dst = target_dir / f.name
             shutil.move(str(f), str(dst))
             rel = dst.relative_to(BUECHER_DIR).as_posix()
-            meta[rel] = build_meta_entry(dst, genre, subjs, lang, desc, gid)
+            meta[rel] = build_meta_entry(dst, genre, subjs, lang, desc, gid, pages=pages, read_mins=read_mins)
             moved += 1
             changed_meta = True
 
@@ -213,7 +277,7 @@ def sort_new_books() -> int:
                 continue
             if any(now - e.stat().st_mtime < MIN_FILE_AGE_SECS for e in epubs):
                 continue
-            subjs, lang, desc, gid = read_epub_meta(epubs[0])
+            subjs, lang, desc, gid, pages, read_mins = read_epub_meta(epubs[0])
             genre = classify_book(f.name, subjs)
             genre_dir = BUECHER_DIR / genre
             genre_dir.mkdir(parents=True, exist_ok=True)
@@ -223,8 +287,8 @@ def sort_new_books() -> int:
             os.rename(f, dst_dir)
             for e in (e for e in dst_dir.iterdir() if e.suffix.lower() in BOOK_EXTS):
                 rel = e.relative_to(BUECHER_DIR).as_posix()
-                e_subjs, e_lang, e_desc, e_gid = read_epub_meta(e)
-                meta[rel] = build_meta_entry(e, genre, e_subjs, e_lang, e_desc, e_gid)
+                e_subjs, e_lang, e_desc, e_gid, e_pages, e_mins = read_epub_meta(e)
+                meta[rel] = build_meta_entry(e, genre, e_subjs, e_lang, e_desc, e_gid, pages=e_pages, read_mins=e_mins)
             moved += 1
             changed_meta = True
 
@@ -330,8 +394,284 @@ def sort_new_youtube_videos() -> int:
     return moved
 
 
+def normalize_channel_name(raw: str) -> str:
+    s = re.sub(r"\s+", " ", (raw or "")).strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if "kurzgesagt" in low:
+        return "Kurzgesagt"
+    if low == "vsauce":
+        return "Vsauce"
+    if low == "studyflix":
+        return "Studyflix"
+    s = re.sub(r'[/\\:*?"<>|]+', " ", s).strip(" .")
+    return s[:60]
+
+
+def lookup_youtube_channel(vid: str, cache: dict[str, str]) -> str:
+    if vid in cache:
+        return cache[vid]
+    url = f"https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v={vid}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "OfflineMedia/1.0"})
+        with urllib.request.urlopen(req, timeout=6) as r:
+            data = json.loads(r.read().decode("utf-8", "ignore"))
+        ch = normalize_channel_name(data.get("author_name", ""))
+        if ch:
+            cache[vid] = ch
+        return ch
+    except Exception:
+        return ""
+
+
+def _move_with_sidecars(src: Path, target_dir: Path) -> None:
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stem = src.stem
+    src_dir = src.parent
+    dst = target_dir / src.name
+    if src.resolve() == dst.resolve():
+        return
+    try:
+        os.rename(src, dst)
+    except OSError:
+        shutil.move(str(src), str(dst))
+    for ext in (".jpg", ".jpeg", ".webp", ".png", ".nfo"):
+        sc = src_dir / f"{stem}{ext}"
+        if sc.is_file():
+            sc_dst = target_dir / sc.name
+            try:
+                os.rename(sc, sc_dst)
+            except OSError:
+                shutil.move(str(sc), str(sc_dst))
+
+
+def group_youtube_by_channel() -> int:
+    """Groups YouTube videos from the same channel into ~/Medien/YouTube/<Channel>/
+    once a channel has >= 2 videos (or is a known channel folder). Single-video
+    channels remain neatly in their coarse topic folder."""
+    if not YOUTUBE_DIR.exists():
+        return 0
+
+    cache: dict[str, str] = {}
+    if CHANNEL_CACHE_FILE.is_file():
+        try:
+            cache = json.loads(CHANNEL_CACHE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            cache = {}
+
+    watched_ids: set[str] = set()
+    ev_file = YOUTUBE_DIR / ".offlinemedia-events.json"
+    if ev_file.is_file():
+        try:
+            ev_data = json.loads(ev_file.read_text(encoding="utf-8"))
+            raw = ev_data.get("events", ev_data)
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(v, dict) and v.get("watched"):
+                        watched_ids.add(v.get("videoId") or k)
+        except Exception:
+            pass
+
+    now = time.time()
+    candidates: list[tuple[Path, str]] = []  # (video_path, video_id)
+    for d in sorted(YOUTUBE_DIR.iterdir()):
+        if not d.is_dir() or d.name.startswith(".") or d.name in PROTECTED_YT_FOLDERS:
+            continue
+        for f in sorted(d.iterdir()):
+            if not f.is_file() or f.name.startswith(".") or ".syncthing." in f.name:
+                continue
+            if f.suffix.lower() not in VIDEO_EXTS:
+                continue
+            if now - f.stat().st_mtime < MIN_FILE_AGE_SECS:
+                continue
+            m = YT_ID_RE.search(f.stem)
+            if m and m.group(1) not in watched_ids:
+                candidates.append((f, m.group(1)))
+
+    # Fetch missing channel names in parallel
+    missing = sorted({vid for _, vid in candidates if vid not in cache})
+    if missing:
+        def _fetch(vid: str) -> tuple[str, str]:
+            return vid, lookup_youtube_channel(vid, {})
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for vid, ch in pool.map(_fetch, missing):
+                if ch:
+                    cache[vid] = ch
+        CHANNEL_CACHE_FILE.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    by_channel: dict[str, list[Path]] = {}
+    for f, vid in candidates:
+        ch = normalize_channel_name(cache.get(vid, ""))
+        if not ch or ch in PROTECTED_YT_FOLDERS or ch in TOPIC_YT_FOLDERS:
+            continue
+        by_channel.setdefault(ch, []).append(f)
+
+    existing_channel_dirs = {
+        d.name for d in YOUTUBE_DIR.iterdir()
+        if d.is_dir() and not d.name.startswith(".") and d.name not in PROTECTED_YT_FOLDERS and d.name not in TOPIC_YT_FOLDERS
+    }
+
+    moved = 0
+    for ch, files in sorted(by_channel.items()):
+        if len(files) < 2 and ch not in existing_channel_dirs and ch not in ALWAYS_CHANNEL_FOLDERS:
+            continue
+        target_dir = YOUTUBE_DIR / ch
+        for f in files:
+            if f.parent.name != ch:
+                _move_with_sidecars(f, target_dir)
+                moved += 1
+                print(f"Channel -> {ch}/{f.name}")
+
+    # Prune empty topic/channel folders
+    for d in list(YOUTUBE_DIR.iterdir()):
+        if d.is_dir() and not d.name.startswith(".") and d.name not in PROTECTED_YT_FOLDERS:
+            try:
+                if not any(d.iterdir()):
+                    d.rmdir()
+            except OSError:
+                pass
+
+    return moved
+
+
+def sync_books_meta_and_archive() -> tuple[int, int]:
+    """Locally fills missing pages/read_mins/id in .books-meta.json and keeps Buecher/.downloaded-ids.txt current."""
+    if not BUECHER_DIR.exists():
+        return 0, 0
+
+    meta: dict[str, dict] = {}
+    if BOOKS_META_FILE.exists():
+        try:
+            meta = json.loads(BOOKS_META_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+
+    existing_arch: set[str] = set()
+    if BOOKS_ARCHIVE_FILE.exists():
+        try:
+            for line in BOOKS_ARCHIVE_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+                cid = line.split("\t", 1)[0].strip().lower()
+                if cid:
+                    existing_arch.add(cid)
+        except OSError:
+            pass
+
+    meta_updated = 0
+    new_arch_lines: list[str] = []
+
+    for root, dirs, files in os.walk(BUECHER_DIR):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        root_path = Path(root)
+        for fn in files:
+            if fn.startswith(".") or ".syncthing." in fn or fn.endswith(".part"):
+                continue
+            p = root_path / fn
+            if p.suffix.lower() not in BOOK_EXTS:
+                continue
+            rel = p.relative_to(BUECHER_DIR).as_posix()
+            cur = dict(meta.get(rel) or {})
+            need_epub_read = (
+                p.suffix.lower() == ".epub"
+                and (not cur.get("pages") or not cur.get("read_mins") or not cur.get("id"))
+            )
+            if need_epub_read or not cur:
+                subjs, lang, desc, gid, pages, read_mins = read_epub_meta(p, compute_length=True)
+                genre = cur.get("genre") or (rel.split("/")[0] if "/" in rel else classify_book(p.stem, subjs))
+                cur["genre"] = genre
+                cur["lang"] = cur.get("lang") or lang
+                if gid and not cur.get("id"):
+                    cur["id"] = f"pg-{gid}"
+                if pages > 0 and not cur.get("pages"):
+                    cur["pages"] = pages
+                if read_mins > 0 and not cur.get("read_mins"):
+                    cur["read_mins"] = read_mins
+                if not cur.get("subjects"):
+                    cs = _clean_subjects(subjs)
+                    if cs:
+                        cur["subjects"] = cs
+                if not cur.get("desc") and desc:
+                    cur["desc"] = desc
+                meta[rel] = cur
+                meta_updated += 1
+
+            code = str(cur.get("id") or "").strip().lower()
+            if not code:
+                m_c = BOOK_CODE_RE.search(p.stem) or BOOK_CODE_RE.search(root_path.name)
+                if m_c:
+                    code = m_c.group(1).lower()
+            if code and code not in existing_arch:
+                existing_arch.add(code)
+                parent_clean = BOOK_CODE_RE.sub("", root_path.name).strip() if root_path != BUECHER_DIR else ""
+                if " - " in parent_clean:
+                    t_part, a_part = parent_clean.rsplit(" - ", 1)
+                else:
+                    t_part = BOOK_CODE_RE.sub("", p.stem).strip()
+                    a_part = ""
+                new_arch_lines.append(
+                    f"{code}\t{t_part.replace(chr(9), ' ').strip()}\t{a_part.replace(chr(9), ' ').strip()}\n"
+                )
+
+    pruned_meta = {k: v for k, v in meta.items() if (BUECHER_DIR / k).exists()}
+    if meta_updated > 0 or len(pruned_meta) != len(meta):
+        BOOKS_META_FILE.write_text(json.dumps(pruned_meta, ensure_ascii=False), encoding="utf-8")
+
+    if new_arch_lines:
+        try:
+            with BOOKS_ARCHIVE_FILE.open("a", encoding="utf-8") as fh:
+                fh.writelines(new_arch_lines)
+        except OSError:
+            pass
+
+    return meta_updated, len(new_arch_lines)
+
+
+def sync_youtube_archive() -> int:
+    """Keeps ~/Medien/YouTube/.downloaded-ids.txt up to date with all [11-char-ID] videos on disk."""
+    if not YOUTUBE_DIR.exists():
+        return 0
+    existing: set[str] = set()
+    if YOUTUBE_ARCHIVE_FILE.exists():
+        try:
+            for line in YOUTUBE_ARCHIVE_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+                vid = line.split("\t", 1)[0].strip()
+                if vid:
+                    existing.add(vid)
+        except OSError:
+            pass
+
+    media_exts = VIDEO_EXTS | AUDIO_EXTS
+    new_lines: list[str] = []
+    for root, dirs, files in os.walk(YOUTUBE_DIR):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for fn in files:
+            if fn.startswith(".") or ".syncthing." in fn or fn.endswith(".part"):
+                continue
+            p = Path(root) / fn
+            if p.suffix.lower() not in media_exts:
+                continue
+            m = YT_ID_RE.search(p.stem)
+            if not m:
+                continue
+            vid = m.group(1)
+            if vid in existing:
+                continue
+            existing.add(vid)
+            title = YT_ID_RE.sub("", p.stem).strip().replace("\t", " ")
+            new_lines.append(f"{vid}\t{title}\n")
+
+    if new_lines:
+        try:
+            with YOUTUBE_ARCHIVE_FILE.open("a", encoding="utf-8") as fh:
+                fh.writelines(new_lines)
+        except OSError:
+            pass
+    return len(new_lines)
+
+
 def enrich_existing_books_meta(max_workers: int = 16) -> tuple[int, int]:
-    """Backfills missing subjects and descriptions in .books-meta.json for all existing books."""
+    """Backfills missing subjects, descriptions, and reading estimates in .books-meta.json."""
     if not BUECHER_DIR.exists():
         return 0, 0
     meta: dict[str, dict] = {}
@@ -341,7 +681,7 @@ def enrich_existing_books_meta(max_workers: int = 16) -> tuple[int, int]:
         except Exception:
             meta = {}
 
-    tasks: list[tuple[str, Path, str, list[str], str, str, str | None]] = []
+    tasks: list[tuple[str, Path, str, list[str], str, str, str | None, int, int]] = []
     for root, dirs, files in os.walk(BUECHER_DIR):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for fn in files:
@@ -352,19 +692,19 @@ def enrich_existing_books_meta(max_workers: int = 16) -> tuple[int, int]:
                 continue
             rel = p.relative_to(BUECHER_DIR).as_posix()
             cur = meta.get(rel) or {}
-            if cur.get("desc") and cur.get("subjects"):
+            if cur.get("desc") and cur.get("subjects") and cur.get("pages") and cur.get("read_mins"):
                 continue
-            subjs, lang, desc, gid = read_epub_meta(p)
+            subjs, lang, desc, gid, pages, read_mins = read_epub_meta(p, compute_length=True)
             genre = cur.get("genre") or (rel.split("/")[0] if "/" in rel else classify_book(p.stem, subjs))
             lang = cur.get("lang") or lang
-            tasks.append((rel, p, genre, subjs, lang, desc or cur.get("desc", ""), gid))
+            tasks.append((rel, p, genre, subjs, lang, desc or cur.get("desc", ""), gid, pages, read_mins))
 
     updated = 0
     with_desc = 0
 
     def worker(t):
-        rel, p, genre, subjs, lang, desc, gid = t
-        return rel, build_meta_entry(p, genre, subjs, lang, desc, gid, fetch_online=True)
+        rel, p, genre, subjs, lang, desc, gid, pages, read_mins = t
+        return rel, build_meta_entry(p, genre, subjs, lang, desc, gid, pages=pages, read_mins=read_mins, fetch_online=True)
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futs = [pool.submit(worker, t) for t in tasks]
@@ -385,11 +725,18 @@ def enrich_existing_books_meta(max_workers: int = 16) -> tuple[int, int]:
 def main() -> None:
     if "--enrich-meta" in sys.argv:
         updated, with_desc = enrich_existing_books_meta()
-        print(f"Enriched {updated} books ({with_desc} with descriptions).")
+        _, arch_b = sync_books_meta_and_archive()
+        print(f"Enriched {updated} books ({with_desc} with descriptions, +{arch_b} archived IDs).")
         return
     b = sort_new_books()
     v = sort_new_youtube_videos()
-    print(f"Auto-sort complete: {b} new books, {v} new videos sorted.")
+    c = group_youtube_by_channel()
+    bm, ba = sync_books_meta_and_archive()
+    ya = sync_youtube_archive()
+    print(
+        f"Auto-sort complete: {b} new books, {v} new videos sorted, {c} grouped by channel, "
+        f"{bm} book metas updated, +{ba} book IDs / +{ya} YouTube IDs archived."
+    )
 
 
 if __name__ == "__main__":

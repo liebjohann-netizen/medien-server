@@ -1,0 +1,6 @@
+[Unit]
+Description=Bibliothek-Sync: Geschützte Ordner dauerhaft per Hardlink sichern
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/medien-server/scripts/bibliothek-sync.py sync
