@@ -1,13 +1,20 @@
 import asyncio
+import hashlib
 import html
+import json
+import os
 import random
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
 import feedparser
 import httpx
 
 USER_AGENT = "AudioSwipe/1.0 (+http://localhost:8083)"
+PODCASTS_DIR = Path(os.environ.get("PODCASTS_DIR", "/podcasts"))
+AUDIOBOOKS_DIR = Path(os.environ.get("AUDIOBOOKS_DIR", "/audiobooks"))
+AUDIO_CODE_RE = re.compile(r"\[((?:as|lv|ep)-[a-z0-9]+)\]", re.I)
 
 # Simple in-memory caches (TTL seconds)
 _DISCOVERY_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
@@ -195,7 +202,87 @@ def strip_html(text: str) -> str:
 
 
 def _norm_url(url: str) -> str:
-    return (url or "").strip().rstrip("/").lower()
+    s = (url or "").strip().rstrip("/").lower()
+    s = re.sub(r"^https?://", "", s)
+    return s
+
+
+def norm_audio_title(text: str) -> str:
+    s = AUDIO_CODE_RE.sub("", text or "").lower()
+    s = re.sub(r"[^a-z0-9äöüß]+", " ", s).strip()
+    return s
+
+
+def show_code_from_url(feed_url: str) -> str:
+    raw = (feed_url or "").strip()
+    m = re.search(r"librivox\.org/rss/(\d+)", raw, re.I)
+    if m:
+        return f"lv-{m.group(1)}"
+    digest = hashlib.sha1(_norm_url(raw).encode("utf-8", "ignore")).hexdigest()[:10]
+    return f"as-{digest}"
+
+
+def scan_existing_audio_shows() -> Tuple[Set[str], Set[str], Set[str]]:
+    """Scans PODCASTS_DIR and AUDIOBOOKS_DIR (folders, .show-meta.json, .downloaded-ids.txt).
+
+    Returns (owned_codes, owned_norm_urls, owned_norm_titles).
+    """
+    owned_codes: Set[str] = set()
+    owned_urls: Set[str] = set()
+    owned_titles: Set[str] = set()
+
+    for root in (PODCASTS_DIR, AUDIOBOOKS_DIR):
+        if not root.exists():
+            continue
+        # 1) Permanent archive .downloaded-ids.txt
+        arch = root / ".downloaded-ids.txt"
+        if arch.exists():
+            try:
+                for line in arch.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    s = line.strip()
+                    if not s or s.startswith("#"):
+                        continue
+                    parts = s.split("\t")
+                    code = parts[0].strip().lower()
+                    if code:
+                        owned_codes.add(code)
+                    if len(parts) >= 2 and parts[1].strip():
+                        owned_urls.add(_norm_url(parts[1]))
+                    if len(parts) >= 3 and parts[2].strip():
+                        nt = norm_audio_title(parts[2])
+                        if nt:
+                            owned_titles.add(nt)
+            except OSError:
+                pass
+
+        # 2) Existing show directories & .show-meta.json
+        try:
+            for entry in root.iterdir():
+                if not entry.is_dir() or entry.name.startswith("."):
+                    continue
+                nt = norm_audio_title(entry.name)
+                if nt:
+                    owned_titles.add(nt)
+                for m in AUDIO_CODE_RE.finditer(entry.name):
+                    owned_codes.add(m.group(1).lower())
+                meta_file = entry / ".show-meta.json"
+                if meta_file.exists():
+                    try:
+                        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                        if meta.get("code"):
+                            owned_codes.add(str(meta["code"]).lower())
+                        if meta.get("feed_url"):
+                            owned_urls.add(_norm_url(str(meta["feed_url"])))
+                        if meta.get("title"):
+                            mt = norm_audio_title(str(meta["title"]))
+                            if mt:
+                                owned_titles.add(mt)
+                    except Exception:
+                        pass
+        except OSError:
+            pass
+
+    return owned_codes, owned_urls, owned_titles
 
 
 async def _fetch_itunes(
@@ -333,9 +420,13 @@ async def discover_cards(
     genre: str = "all",
     query: str = "",
     exclude_urls: Optional[set] = None,
+    exclude_titles: Optional[set] = None,
     limit: int = 40,
 ) -> List[Dict[str, Any]]:
-    exclude = {_norm_url(u) for u in (exclude_urls or set())}
+    owned_codes, owned_urls, owned_titles = scan_existing_audio_shows()
+    exclude = {_norm_url(u) for u in (exclude_urls or set())} | owned_urls
+    excl_codes = {show_code_from_url(u) for u in (exclude_urls or set()) if u} | owned_codes
+    excl_titles = {norm_audio_title(t) for t in (exclude_titles or set()) if t} | owned_titles
     cache_key = f"{language}|{category}|{genre}|{query.strip().lower()}"
     now = time.time()
 
@@ -433,8 +524,25 @@ async def discover_cards(
         _DISCOVERY_CACHE[cache_key] = (now, deduped)
         pool = list(deduped)
 
-    filtered = [it for it in pool if _norm_url(it.get("feed_url", "")) not in exclude]
-    return filtered[:limit]
+    filtered: List[Dict[str, Any]] = []
+    seen_titles: Set[str] = set()
+    for it in pool:
+        fu = it.get("feed_url", "")
+        nu = _norm_url(fu)
+        code = show_code_from_url(fu)
+        nt = norm_audio_title(it.get("title", ""))
+        if nu in exclude or code in excl_codes:
+            continue
+        if nt and (nt in excl_titles or nt in seen_titles):
+            continue
+        if nt:
+            seen_titles.add(nt)
+        card = dict(it)
+        card["code"] = code
+        filtered.append(card)
+        if len(filtered) >= limit:
+            break
+    return filtered
 
 
 def _extract_audio_enclosure(entry: Any) -> Tuple[str, str]:

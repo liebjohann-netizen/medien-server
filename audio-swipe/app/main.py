@@ -145,13 +145,16 @@ async def discover(
     limit: int = Query(36, ge=1, le=80),
 ):
     swiped = set(db.get_swiped_urls().keys())
-    tracked = {f["feed_url"] for f in db.list_tracked_feeds()}
+    tracked_feeds = db.list_tracked_feeds()
+    tracked = {f["feed_url"] for f in tracked_feeds}
+    tracked_titles = {f.get("title") or "" for f in tracked_feeds}
     cards = await discover_cards(
         language=language,
         category=category,
         genre=genre,
         query=q,
         exclude_urls=swiped | tracked,
+        exclude_titles=tracked_titles,
         limit=limit,
     )
     return {"cards": cards, "count": len(cards)}

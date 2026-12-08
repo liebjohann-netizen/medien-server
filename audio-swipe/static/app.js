@@ -7,6 +7,7 @@
     query: "",
     cards: [],
     currentIndex: 0,
+    undoStack: [],
     status: null,
     previewCache: {},
     playingUrl: null,
@@ -78,13 +79,17 @@
   // ---------- TABS ----------
   function setTab(name) {
     state.tab = name;
+    document.body.classList.toggle("swipe-mode", name === "swipe");
     document.querySelectorAll(".nav-tab").forEach((b) =>
       b.classList.toggle("active", b.dataset.tab === name)
     );
     document.querySelectorAll(".tab-panel").forEach((p) =>
       p.classList.toggle("active", p.id === `tab-${name}`)
     );
-    if (name !== "swipe") stopPreview();
+    if (name !== "swipe") {
+      stopPreview();
+      setFiltersOpen(false);
+    }
     if (name === "feeds") loadFeeds();
     if (name === "activity") loadActivity();
     if (name === "settings") refreshStatus();
@@ -161,7 +166,46 @@
     }
   });
 
-  // ---------- DISCOVERY & SWIPE DECK ----------
+  // ---------- COLLAPSIBLE FILTERS & DISCOVERY ----------
+  const filtersBar = document.getElementById("filtersBar");
+  const toggleFiltersBtn = document.getElementById("toggleFiltersBtn");
+  const filterSummaryEl = document.getElementById("filterSummary");
+  const filterCaretEl = document.getElementById("filterCaret");
+
+  function setFiltersOpen(open) {
+    if (!filtersBar || !toggleFiltersBtn) return;
+    filtersBar.classList.toggle("collapsed", !open);
+    toggleFiltersBtn.setAttribute("aria-expanded", String(open));
+    if (filterCaretEl) filterCaretEl.textContent = open ? "▴" : "▾";
+  }
+
+  function updateFilterSummary() {
+    if (!filterSummaryEl) return;
+    const activeText = (id) => document.querySelector(`#${id} .chip.active`)?.textContent?.trim() || "";
+    const parts = [activeText("langFilters"), activeText("catFilters"), activeText("genreFilters")].filter(Boolean);
+    if (state.query) parts.push(`„${state.query}“`);
+    filterSummaryEl.textContent = parts.join(" · ");
+  }
+
+  if (toggleFiltersBtn) {
+    toggleFiltersBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setFiltersOpen(filtersBar.classList.contains("collapsed"));
+    });
+    document.addEventListener("click", (e) => {
+      if (!filtersBar.classList.contains("collapsed") && !e.target.closest("#filtersBar, #toggleFiltersBtn")) {
+        setFiltersOpen(false);
+      }
+    });
+  }
+  const quickRssBtn = document.getElementById("openRssModalBtnQuick");
+  if (quickRssBtn) {
+    quickRssBtn.addEventListener("click", () => {
+      setFiltersOpen(false);
+      document.getElementById("rssModal")?.classList.remove("hidden");
+    });
+  }
+
   function bindChipGroup(id, key) {
     const group = document.getElementById(id);
     group.querySelectorAll(".chip").forEach((chip) => {
@@ -169,6 +213,7 @@
         group.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
         chip.classList.add("active");
         state[key] = chip.dataset.val;
+        updateFilterSummary();
         loadDeck();
       });
     });
@@ -177,10 +222,13 @@
   bindChipGroup("langFilters", "language");
   bindChipGroup("catFilters", "category");
   bindChipGroup("genreFilters", "genre");
+  updateFilterSummary();
 
   document.getElementById("searchForm").addEventListener("submit", (e) => {
     e.preventDefault();
     state.query = document.getElementById("searchInput").value.trim();
+    updateFilterSummary();
+    setFiltersOpen(false);
     loadDeck();
   });
 
@@ -198,6 +246,7 @@
       const res = await api(`/api/discover?${qs.toString()}`);
       state.cards = res.cards || [];
       state.currentIndex = 0;
+      state.undoStack = [];
       renderDeck();
     } catch (err) {
       deckArea.innerHTML = `<div class="deck-empty">Fehler beim Laden: ${escapeHtml(err.message)}</div>`;
@@ -274,6 +323,7 @@
       <div class="stamp left">WEG</div>
       <div class="stamp right">SERIE (TEIL 1)</div>
       <div class="stamp up">NEUESTE FOLGE</div>
+      <div class="stamp down">SPÄTER</div>
       <div class="card-cover">
         ${coverHtml}
         <div class="card-badges">
@@ -462,6 +512,7 @@
     const stampL = el.querySelector(".stamp.left");
     const stampR = el.querySelector(".stamp.right");
     const stampU = el.querySelector(".stamp.up");
+    const stampD = el.querySelector(".stamp.down");
 
     el.addEventListener("pointerdown", (e) => {
       if (e.target.closest("button, a, input")) return;
@@ -477,11 +528,17 @@
       if (!dragging) return;
       dx = e.clientX - startX;
       dy = e.clientY - startY;
-      const rot = dx * 0.05;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      const isHoriz = absX > absY * 1.15;
+      const isDown = dy > 30 && dy > absX * 1.1;
+      const isUp = dy < -45 && -dy > absX * 1.35;
+      const rot = isHoriz ? dx * 0.05 : dx * 0.015;
       el.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
-      stampR.style.opacity = dx > 25 ? Math.min(1, dx / 110) : 0;
-      stampL.style.opacity = dx < -25 ? Math.min(1, -dx / 110) : 0;
-      stampU.style.opacity = dy < -40 && Math.abs(dx) < 80 ? Math.min(1, -dy / 110) : 0;
+      stampR.style.opacity = isHoriz && dx > 25 ? Math.min(1, dx / 100) : 0;
+      stampL.style.opacity = isHoriz && dx < -25 ? Math.min(1, -dx / 100) : 0;
+      stampU.style.opacity = isUp ? Math.min(1, -dy / 115) : 0;
+      stampD.style.opacity = isDown ? Math.min(1, dy / 85) : 0;
       updateBehindCards(Math.hypot(dx, dy) / 140);
     });
 
@@ -489,17 +546,22 @@
       if (!dragging) return;
       dragging = false;
       el.classList.remove("dragging");
-      if (dx > 105) {
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      if (dy > 75 && dy > absX * 1.15) {
+        performSkip();
+      } else if (dx > 95 && absX > absY * 1.2) {
         performSwipe("right", "series");
-      } else if (dx < -105) {
+      } else if (dx < -95 && absX > absY * 1.2) {
         performSwipe("left", "series");
-      } else if (dy < -105 && Math.abs(dx) < 90) {
+      } else if (dy < -115 && -dy > absX * 1.5) {
         performSwipe("right", "latest");
       } else {
         el.style.transform = "";
         stampL.style.opacity = 0;
         stampR.style.opacity = 0;
         stampU.style.opacity = 0;
+        stampD.style.opacity = 0;
         resetBehindCards();
       }
     };
@@ -628,6 +690,9 @@
           "ok"
         );
       }
+      if (action === "left") {
+        state.undoStack.push({ type: "left" });
+      }
       advanceStack(topEl);
       refreshStatus();
       setTimeout(() => { state.busy = false; }, 180);
@@ -644,13 +709,47 @@
     }
   }
 
+  function performSkip() {
+    if (state.busy) return;
+    const card = state.cards[state.currentIndex];
+    if (!card) return;
+
+    state.busy = true;
+    stopPreview();
+    state.undoStack.push({ type: "skip", card });
+    state.cards.push(card);
+
+    const topEl = deckArea.querySelector(".swipe-card.depth-0:not(.flying-out)");
+    if (topEl) {
+      topEl.classList.add("flying-out");
+      const stamp = topEl.querySelector(".stamp.down");
+      if (stamp) stamp.style.opacity = "1";
+      topEl.style.transform = "translate3d(0, 420px, 0) scale(0.92)";
+      topEl.style.opacity = "0";
+    }
+
+    advanceStack(topEl);
+    setTimeout(() => { state.busy = false; }, 180);
+  }
+
   document.getElementById("btnLeft").addEventListener("click", () => performSwipe("left", "series"));
+  document.getElementById("btnSkip").addEventListener("click", () => performSkip());
   document.getElementById("btnRight").addEventListener("click", () => performSwipe("right", "series"));
   document.getElementById("btnUp").addEventListener("click", () => performSwipe("right", "latest"));
 
   document.getElementById("btnUndo").addEventListener("click", async () => {
+    const last = state.undoStack.length ? state.undoStack[state.undoStack.length - 1] : null;
+    if (last && last.type === "skip") {
+      state.undoStack.pop();
+      stopPreview();
+      state.cards.splice(state.currentIndex, 0, last.card);
+      renderDeck();
+      toast(`Zurückgeholt: ${last.card.title || last.card.feed_url}`);
+      return;
+    }
     try {
       const res = await api("/api/swipe/undo", { method: "POST" });
+      if (last && last.type === "left") state.undoStack.pop();
       toast(`Zurückgeholt: ${res.restored.title || res.restored.feed_url}`);
       state.cards.splice(state.currentIndex, 0, {
         feed_url: res.restored.feed_url,
@@ -679,6 +778,7 @@
     if (e.key === "ArrowLeft") { e.preventDefault(); performSwipe("left", "series"); }
     else if (e.key === "ArrowRight") { e.preventDefault(); performSwipe("right", "series"); }
     else if (e.key === "ArrowUp") { e.preventDefault(); performSwipe("right", "latest"); }
+    else if (e.key === "ArrowDown" || e.key.toLowerCase() === "s") { e.preventDefault(); performSkip(); }
     else if (e.key === " ") {
       e.preventDefault();
       const topEl = deckArea.querySelector(".swipe-card.depth-0:not(.flying-out)");

@@ -1,3 +1,5 @@
 # Temporäre AudioSwipe-Downloads nicht aufs Handy synchronisieren
 .tmp
 *.part
+.downloaded-ids.txt
+.show-meta.json

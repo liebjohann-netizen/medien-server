@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 import mimetypes
 import os
 import re
@@ -12,7 +14,7 @@ import feedparser
 import httpx
 
 from . import db
-from .discovery import USER_AGENT, _extract_audio_enclosure, parse_duration_secs
+from .discovery import USER_AGENT, _extract_audio_enclosure, parse_duration_secs, show_code_from_url
 
 PODCASTS_DIR = Path(os.environ.get("PODCASTS_DIR", "/podcasts"))
 AUDIOBOOKS_DIR = Path(os.environ.get("AUDIOBOOKS_DIR", "/audiobooks"))
@@ -42,6 +44,68 @@ def safe_name(raw: str, max_len: int = 90, fallback: str = "Audio") -> str:
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "", raw or "").strip()
     cleaned = re.sub(r"\s+", " ", cleaned).strip(". ")
     return (cleaned[:max_len] or fallback).strip(". ") or fallback
+
+
+def episode_code(ep_key: str) -> str:
+    digest = hashlib.sha1((ep_key or "").encode("utf-8", "ignore")).hexdigest()[:8]
+    return f"ep-{digest}"
+
+
+def record_audio_archive(
+    base_root: Path, code: str, feed_url: str, title: str, author: str = ""
+) -> None:
+    """Persistently records a show or episode code in .downloaded-ids.txt."""
+    if not code or not base_root.exists():
+        return
+    arch = base_root / ".downloaded-ids.txt"
+    existing: Set[str] = set()
+    try:
+        if arch.exists():
+            for line in arch.read_text(encoding="utf-8", errors="ignore").splitlines():
+                cid = line.split("\t", 1)[0].strip().lower()
+                if cid:
+                    existing.add(cid)
+        if code.lower() not in existing:
+            c_url = (feed_url or "").replace("\t", " ").replace("\n", " ").strip()
+            c_title = (title or "").replace("\t", " ").replace("\n", " ").strip()
+            c_author = (author or "").replace("\t", " ").replace("\n", " ").strip()
+            with arch.open("a", encoding="utf-8") as fh:
+                fh.write(f"{code}\t{c_url}\t{c_title}\t{c_author}\n")
+    except OSError:
+        pass
+
+
+def load_archived_episode_codes(base_root: Path) -> Set[str]:
+    codes: Set[str] = set()
+    arch = base_root / ".downloaded-ids.txt"
+    if not arch.exists():
+        return codes
+    try:
+        for line in arch.read_text(encoding="utf-8", errors="ignore").splitlines():
+            cid = line.split("\t", 1)[0].strip().lower()
+            if cid.startswith("ep-"):
+                codes.add(cid)
+    except OSError:
+        pass
+    return codes
+
+
+def write_show_meta(show_dir: Path, feed_url: str, title: str, author: str = "") -> str:
+    code = show_code_from_url(feed_url)
+    try:
+        show_dir.mkdir(parents=True, exist_ok=True)
+        meta_path = show_dir / ".show-meta.json"
+        meta_path.write_text(
+            json.dumps(
+                {"code": code, "feed_url": feed_url, "title": title, "author": author},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+    return code
 
 
 def episode_key(entry: Any, audio_url: str) -> str:
@@ -262,11 +326,16 @@ async def _download_episode_bg(
     action_label: str,
 ) -> None:
     ep_key = ep["key"]
+    ep_code = episode_code(ep_key)
     ep_title = ep.get("title") or "Folge"
     audio_url = ep.get("audio_url") or ""
     ext = _infer_audio_ext(audio_url, ep.get("audio_type") or "")
-    clean_ep = safe_name(ep_title, max_len=95, fallback="Folge")
-    file_name = f"{order_num:03d} - {clean_ep}{ext}" if order_num is not None else f"{clean_ep}{ext}"
+    clean_ep = safe_name(ep_title, max_len=82, fallback="Folge")
+    file_name = (
+        f"{order_num:03d} - {clean_ep} [{ep_code}]{ext}"
+        if order_num is not None
+        else f"{clean_ep} [{ep_code}]{ext}"
+    )
 
     tmp_dir = base_root / ".tmp"
     tmp_file = tmp_dir / f"ep-{uuid.uuid4().hex[:12]}.part"
@@ -311,6 +380,7 @@ async def _download_episode_bg(
                 raise RuntimeError("Heruntergeladene Audiodatei ist leer oder zu klein.")
 
             os.replace(tmp_file, target_path)
+            record_audio_archive(base_root, ep_code, feed_url, ep_title, feed_title)
             db.mark_episode_history(
                 feed_url,
                 ep_key,
@@ -411,6 +481,8 @@ async def subscribe_and_download(
         category=category or "podcast",
         existing_folder_rel=(existing or {}).get("folder_rel", ""),
     )
+    show_code = write_show_meta(show_dir, feed_url, resolved_title, resolved_author)
+    record_audio_archive(base_root, show_code, feed_url, resolved_title, resolved_author)
 
     tracked = db.upsert_tracked_feed(
         feed_url=feed_url,
@@ -427,6 +499,7 @@ async def subscribe_and_download(
 
     ordered = sort_rss_episodes(rss_episodes, mode)
     history = db.get_episode_history(feed_url)
+    archived_eps = load_archived_episode_codes(base_root)
     skip_keys = set(history.keys()) | {
         k for (u, k) in _active_downloads.keys() if u == feed_url
     }
@@ -434,7 +507,7 @@ async def subscribe_and_download(
     picks: List[Tuple[Dict[str, Any], Optional[int]]] = []
     for pos, ep in enumerate(ordered, start=1):
         k = ep.get("key")
-        if not k or k in skip_keys:
+        if not k or k in skip_keys or episode_code(k) in archived_eps:
             continue
         picks.append((ep, pos if mode == "series" else None))
         if len(picks) >= max(1, keep_ahead):
@@ -477,10 +550,17 @@ async def pull_next_for_feed(feed_id: int) -> Dict[str, Any]:
     if not feed:
         raise ValueError("Feed nicht gefunden.")
 
+    base_root, show_dir, folder_rel = resolve_show_dir(
+        feed["title"], feed.get("category", "podcast"), feed.get("folder_rel", "")
+    )
+    if folder_rel != feed.get("folder_rel"):
+        db.update_tracked_feed(feed["id"], {"folder_rel": folder_rel})
+
     feed_data = await fetch_rss_feed(feed["feed_url"])
     mode = feed.get("mode", "series")
     ordered = sort_rss_episodes(feed_data.get("episodes") or [], mode)
     history = db.get_episode_history(feed["feed_url"])
+    archived_eps = load_archived_episode_codes(base_root)
     skip_keys = set(history.keys()) | {
         k for (u, k) in _active_downloads.keys() if u == feed["feed_url"]
     }
@@ -488,18 +568,12 @@ async def pull_next_for_feed(feed_id: int) -> Dict[str, Any]:
     next_pick: Optional[Tuple[Dict[str, Any], Optional[int]]] = None
     for pos, ep in enumerate(ordered, start=1):
         k = ep.get("key")
-        if k and k not in skip_keys:
+        if k and k not in skip_keys and episode_code(k) not in archived_eps:
             next_pick = (ep, pos if mode == "series" else None)
             break
 
     if not next_pick:
         return {"downloaded": None, "message": "Keine weitere ungehörte Folge im Feed verfügbar."}
-
-    base_root, show_dir, folder_rel = resolve_show_dir(
-        feed["title"], feed.get("category", "podcast"), feed.get("folder_rel", "")
-    )
-    if folder_rel != feed.get("folder_rel"):
-        db.update_tracked_feed(feed["id"], {"folder_rel": folder_rel})
 
     started = _schedule_downloads(
         feed_url=feed["feed_url"],
@@ -567,6 +641,10 @@ async def run_worker_cycle(manual: bool = False) -> Dict[str, Any]:
             if folder_rel != feed.get("folder_rel"):
                 db.update_tracked_feed(feed["id"], {"folder_rel": folder_rel})
 
+            if not (show_dir / ".show-meta.json").exists() and show_dir.exists():
+                sc = write_show_meta(show_dir, feed["feed_url"], feed["title"], feed.get("author") or "")
+                record_audio_archive(base_root, sc, feed["feed_url"], feed["title"], feed.get("author") or "")
+
             local_files = list_local_audio_files(show_dir)
             local_names = {f["file_name"] for f in local_files}
             history = db.get_episode_history(feed["feed_url"])
@@ -606,6 +684,7 @@ async def run_worker_cycle(manual: bool = False) -> Dict[str, Any]:
                         mode = feed.get("mode", "series")
                         ordered = sort_rss_episodes(feed_data.get("episodes") or [], mode)
                         refreshed_history = db.get_episode_history(feed["feed_url"])
+                        archived_eps = load_archived_episode_codes(base_root)
                         skip_keys = set(refreshed_history.keys()) | {
                             k for (u, k) in _active_downloads.keys() if u == feed["feed_url"]
                         }
@@ -613,7 +692,7 @@ async def run_worker_cycle(manual: bool = False) -> Dict[str, Any]:
                         picks: List[Tuple[Dict[str, Any], Optional[int]]] = []
                         for pos, ep in enumerate(ordered, start=1):
                             k = ep.get("key")
-                            if k and k not in skip_keys:
+                            if k and k not in skip_keys and episode_code(k) not in archived_eps:
                                 picks.append((ep, pos if mode == "series" else None))
                                 skip_keys.add(k)
                                 if len(picks) >= needed:
