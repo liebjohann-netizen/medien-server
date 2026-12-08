@@ -62,6 +62,10 @@ async def _download_thumbnail(thumb_url: str, target_mp4: Path) -> None:
         pass
 
 
+# Live-Fortschritt pro laufendem Download (item_id -> done/total), für Cockpit-Balken
+_progress: dict = {}
+
+
 async def _process_one_download(item_id: str) -> None:
     row = db.get_download(item_id)
     if not row:
@@ -92,6 +96,7 @@ async def _process_one_download(item_id: str) -> None:
         tmp_file = target_dir / f".{base_name} ({counter}).mp4.part"
         counter += 1
 
+    _progress[item_id] = {"title": row.get("title") or "Mediathek", "done": 0, "total": 0}
     try:
         is_hls = ".m3u8" in video_url.lower()
         if is_hls:
@@ -102,6 +107,9 @@ async def _process_one_download(item_id: str) -> None:
                 USER_AGENT,
                 "-i",
                 video_url,
+                "-progress",
+                "pipe:1",
+                "-nostats",
                 "-c",
                 "copy",
                 "-bsf:a",
@@ -111,10 +119,22 @@ async def _process_one_download(item_id: str) -> None:
                 "-f",
                 "mp4",
                 str(tmp_file),
-                stdout=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=900.0)
+            # Fortschritt = ffmpeg-Zeitstempel / Sendungsdauer
+            duration_us = max(1, int(row.get("duration") or 0)) * 1_000_000
+
+            async def _read_progress() -> None:
+                async for line in proc.stdout:
+                    key, _, val = line.decode("utf-8", "ignore").strip().partition("=")
+                    if key == "out_time_us" and val.isdigit():
+                        _progress[item_id]["done"] = int(val)
+                        _progress[item_id]["total"] = duration_us
+
+            stderr_task = asyncio.create_task(proc.stderr.read())
+            await asyncio.wait_for(asyncio.gather(_read_progress(), proc.wait()), timeout=900.0)
+            stderr = await stderr_task
             if proc.returncode != 0 or not tmp_file.exists() or tmp_file.stat().st_size < 16_384:
                 err_tail = (stderr or b"").decode("utf-8", "ignore")[-240:].strip()
                 raise RuntimeError(f"HLS-Remux fehlgeschlagen: {err_tail or proc.returncode}")
@@ -124,9 +144,11 @@ async def _process_one_download(item_id: str) -> None:
             ) as client:
                 async with client.stream("GET", video_url) as resp:
                     resp.raise_for_status()
+                    _progress[item_id]["total"] = int(resp.headers.get("content-length") or 0)
                     with tmp_file.open("wb") as fh:
                         async for chunk in resp.aiter_bytes(chunk_size=131_072):
                             fh.write(chunk)
+                            _progress[item_id]["done"] += len(chunk)
             if not tmp_file.exists() or tmp_file.stat().st_size < 16_384:
                 raise RuntimeError("Heruntergeladene Datei ist leer oder beschädigt.")
 
@@ -148,6 +170,8 @@ async def _process_one_download(item_id: str) -> None:
     except Exception as exc:
         tmp_file.unlink(missing_ok=True)
         db.update_download_status(item_id, "failed", error=str(exc)[:300])
+    finally:
+        _progress.pop(item_id, None)
 
 
 async def _download_worker() -> None:
@@ -214,6 +238,21 @@ async def status():
         "mediathek_count": owned_count,
         "downloaded_count": sum(1 for d in downloads if d["status"] == "done"),
         "active_downloads": active_dl,
+        "downloads": [
+            {
+                "title": d["title"],
+                "status": d["status"],
+                "done": _progress.get(d["item_id"], {}).get("done", 0),
+                "total": _progress.get(d["item_id"], {}).get("total", 0),
+            }
+            for d in downloads
+            if d["status"] in ("queued", "downloading")
+        ],
+        "recent": [
+            {"item_id": d["item_id"], "title": d["title"], "size_bytes": d["size_bytes"], "completed_at": d["completed_at"]}
+            for d in downloads
+            if d["status"] == "done" and (d["completed_at"] or 0) > time.time() - 30 * 86400
+        ],
         "swiped_left_count": sum(1 for v in swipes.values() if v == "left"),
     }
 

@@ -17,6 +17,7 @@ from .worker import (
     PODCASTS_DIR,
     count_all_local_audio,
     delete_local_episode,
+    get_active_downloads,
     get_active_downloads_count,
     get_active_downloads_for_feed,
     list_local_audio_files,
@@ -124,6 +125,8 @@ async def status():
         "tracked_count": len(feeds),
         "swiped_left_count": sum(1 for v in swipes.values() if v == "left"),
         "active_downloads": get_active_downloads_count(),
+        "downloads": get_active_downloads(),
+        "recent": db.recent_downloads(),
         **counts,
         "settings": {
             "default_auto_next": s.get("default_auto_next", "1") == "1",

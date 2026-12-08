@@ -86,6 +86,31 @@
         </section>
       </div>
 
+      <!-- DOWNLOAD-STATISTIK -->
+      <section class="section" id="statsSection">
+        <div class="section-head">
+          <h2>Download-Statistik</h2>
+          <span class="section-hint">letzte 14 Tage</span>
+        </div>
+        <div class="stat-tiles">
+          <div class="stat-tile"><span class="stat-label">YouTube heute</span><span class="stat-num" id="statYtToday">–</span><span class="stat-sub" id="statYtCap">–</span></div>
+          <div class="stat-tile"><span class="stat-label">YouTube Ø pro Tag (7 T.)</span><span class="stat-num" id="statYtAvg">–</span><span class="stat-sub">fertig geladene Videos</span></div>
+          <div class="stat-tile"><span class="stat-label">Alle Quellen heute</span><span class="stat-num" id="statAllToday">–</span><span class="stat-sub" id="statAllSub">–</span></div>
+          <div class="stat-tile"><span class="stat-label">429-Sperren (7 T.)</span><span class="stat-num" id="statBlocks">–</span><span class="stat-sub">von YouTube blockiert</span></div>
+          <div class="stat-tile"><span class="stat-label">Erfasst gesamt</span><span class="stat-num" id="statTotal">–</span><span class="stat-sub" id="statTotalSub">–</span></div>
+        </div>
+        <div class="surface-card stat-card">
+          <div class="stat-forecast" id="statForecast"></div>
+          <ol class="stat-clusters" id="statClusters"></ol>
+          <div class="stat-legend" id="statLegend"></div>
+          <div class="stat-chart" id="statChart" role="img" aria-label="Downloads pro Tag, gestapelt nach Quelle"></div>
+          <details class="stat-details">
+            <summary>Als Tabelle</summary>
+            <div class="stat-table-wrap"><table class="stat-table" id="statTable"></table></div>
+          </details>
+        </div>
+      </section>
+
       <!-- TIER 1: LAUNCHER (4-COL APPS + COMPACT SYSTEM STRIP) -->
       <section class="section">
         <div class="section-head">

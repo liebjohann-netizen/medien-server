@@ -26,7 +26,7 @@ services:
     restart: unless-stopped
 
   companion: # MeTube Companion (UI + Extension-Backend) → http://localhost:8082
-    image: ghcr.io/falkloewert/metube-companion:latest
+    build: ./metube-companion # lokaler Build: Zeitplan & Statistik vom Cockpit (PLAN_URL)
     restart: unless-stopped
     user: "1000:1000"
     depends_on:
@@ -36,6 +36,7 @@ services:
       - RETENTION_DAYS=0
       - TRASH_DAYS=7
       - COMPANION_HOSTS=${COMPANION_HOSTS:-} # deine Tailscale-Domain, z. B. .tailXXXX.ts.net (in .env)
+      - PLAN_URL=http://media-hub:8080/api/youtube-plan # Startzeiten, Downloads/Tag & Prognose
     ports:
       - "127.0.0.1:8082:8080"
     volumes:

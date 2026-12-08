@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import os
 import shutil
 import time
@@ -485,6 +486,24 @@ def _library_state_sync() -> List[Dict[str, Any]]:
     return topics
 
 
+def _library_downloads_sync() -> List[Dict[str, Any]]:
+    """Fortschrittsdateien laufender Bibliothek-Downloads (z. B. studyflix-bibliothek.py)."""
+    out: List[Dict[str, Any]] = []
+    for pf in (MEDIA_ROOT / LIBRARY_ROOT_NAME).glob("*/.download-progress.json"):
+        try:
+            raw = json.loads(pf.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if time.time() - float(raw.get("updated") or 0) < 15 * 60:  # ältere = abgebrochener Lauf
+            out.append({
+                "collection": pf.parent.name,
+                "current": str(raw.get("current") or ""),
+                "done": int(raw.get("done") or 0),
+                "total": int(raw.get("total") or 0),
+            })
+    return out
+
+
 def _library_set_phone_sync(collection: str, topic: str, on_phone: bool) -> Dict[str, Any]:
     root = MEDIA_ROOT / LIBRARY_ROOT_NAME
     # Nur existierende, direkte Unterordner zulassen (kein Pfad-Trick über ../)
@@ -657,6 +676,7 @@ def _collect_local_state_sync() -> Dict[str, Any]:
             "disk_free_bytes": disk_free,
             "disk_total_bytes": disk_total,
             "library": _library_state_sync(),
+            "library_downloads": _library_downloads_sync(),
         },
         "offlinemedia": {
             "events": events_summary,
@@ -714,7 +734,12 @@ def _summarize_metube(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
                     "title": item.get("title") or item.get("url") or "Download",
                     "status": item.get("status") or "queued",
                     "percent": item.get("percent"),
+                    "speed": item.get("speed"),
+                    "eta": item.get("eta"),
                     "folder": item.get("folder") or "",
+                    "yt_id": _yt_id(item),
+                    "url": item.get("url") or "",
+                    "size": item.get("size"),
                 }
             )
     finished_count = 0
@@ -731,12 +756,25 @@ def _summarize_metube(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
             txt = f"{item.get('msg') or ''} {item.get('error') or ''}"
             if any(m in txt for m in BLOCK_MARKERS):
                 blocked_count += 1
+    # Gesperrte Videos in der Reihenfolge, in der der Wächter sie nachschiebt (älteste zuerst, ohne Doppelte)
+    skip = {_yt_id(x) for x in queue if isinstance(x, dict)}
+    skip |= {_yt_id(x) for x in done if isinstance(x, dict) and x.get("status") == "finished"}
+    blocked = []
+    for item in sorted((x for x in done if isinstance(x, dict)), key=lambda x: int(x.get("timestamp") or 0)):
+        txt = f"{item.get('msg') or ''} {item.get('error') or ''}"
+        vid = _yt_id(item)
+        if item.get("status") != "error" or not any(m in txt for m in BLOCK_MARKERS) or (vid and vid in skip):
+            continue
+        skip.add(vid)
+        blocked.append({"title": item.get("title") or item.get("url") or "Video", "folder": item.get("folder") or "", "yt_id": vid})
     return {
+        "blocked": blocked,
+        "finished_ids": [_yt_id(x) for x in reversed(done) if isinstance(x, dict) and x.get("status") == "finished"],
         "queue_count": len(queue),
         "done_count": len(done),
         "finished_count": finished_count,
         "error_count": error_count,
-        "blocked_count": blocked_count,
+        "blocked_count": len(blocked),
         "guard": _read_guard_state(),
         "active": active,
     }
@@ -753,6 +791,189 @@ async def index():
 @app.get("/api/health")
 async def health():
     return {"ok": True, "ts": time.time()}
+
+# ---------- Download-Statistik & Zeitplan ----------
+# MeTube wartet vor jedem Video zufällig 50–70 Min. (sleep_interval/max_sleep_interval in docker-compose.yml)
+METUBE_SLEEP_MIN = int(os.environ.get("METUBE_SLEEP_MIN", "3000"))
+METUBE_SLEEP_MAX = int(os.environ.get("METUBE_SLEEP_MAX", "4200"))
+METUBE_DL_ESTIMATE = 3 * 60  # grob: Laden + Zusammenfügen nach der Pause
+DOWNLOAD_LOG_FILE = DATA_DIR / "download-log.json"
+STAT_SOURCES = ("YouTube", "Mediathek", "Audio", "Bibliothek")
+_YT_ID_RE = re.compile(r"(?:[?&]v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})")
+
+
+def _yt_id(item: Dict[str, Any]) -> str:
+    m = _YT_ID_RE.search(str(item.get("url") or ""))
+    return m.group(1) if m else str(item.get("id") or "")
+
+
+UPLOAD_DATES_FILE = DATA_DIR / "upload-dates.json"
+_UPLOAD_RE = re.compile(r'"uploadDate":"(\d{4}-\d{2}-\d{2})')
+_upload_pause_until = 0.0  # nach Fehler bzw. zwischen zwei Abruf-Runden
+
+
+async def _fill_upload_dates(ids: List[str]) -> Dict[str, str]:
+    """Upload-Datum je Video-ID aus der YouTube-Watch-Seite, dauerhaft gecacht (ändert sich nie).
+
+    ponytail: max. 3 Seitenabrufe alle 30 s, 1 h Pause nach einem Fehler, damit die IP nicht
+    zusätzlich auffällt; mit YouTube-API-Key wäre es ein Batch-Request für 50 IDs.
+    """
+    global _upload_pause_until
+    try:
+        cache = json.loads(UPLOAD_DATES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    todo = [i for i in dict.fromkeys(ids) if i and i not in cache][:3]
+    if todo and time.time() >= _upload_pause_until:
+        async with httpx.AsyncClient(timeout=15, headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "de-DE"}, cookies={"SOCS": "CAI"}) as client:
+            for vid in todo:
+                try:
+                    r = await client.get(f"https://www.youtube.com/watch?v={vid}")
+                    m = _UPLOAD_RE.search(r.text) if r.status_code == 200 else None
+                except httpx.HTTPError:
+                    m = None
+                if not m:
+                    _upload_pause_until = time.time() + 3600
+                    break
+                cache[vid] = m.group(1)
+            _upload_pause_until = max(_upload_pause_until, time.time() + 30)
+        UPLOAD_DATES_FILE.write_text(json.dumps(cache), encoding="utf-8")
+    return cache
+
+
+def _update_download_log(
+    metube_raw: Optional[Dict[str, Any]],
+    mediathek: Optional[Dict[str, Any]],
+    audio: Optional[Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """Eigenes, dauerhaftes Protokoll aller fertigen Downloads (MeTube-Verlauf kann geleert werden)."""
+    try:
+        log = json.loads(DOWNLOAD_LOG_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        log = {}
+    first_run = not log
+    now = time.time()
+    before = len(log)
+
+    done = (metube_raw or {}).get("done") or []
+    if isinstance(done, dict):
+        done = list(done.values())
+    for item in done:
+        if not isinstance(item, dict):
+            continue
+        status = item.get("status")
+        vid = _yt_id(item)
+        added = (item.get("timestamp") or 0) / 1e9
+        if status == "finished" and vid and f"yt:{vid}" not in log:
+            fpath = MEDIA_ROOT / "YouTube" / str(item.get("folder") or "") / str(item.get("filename") or "")
+            try:
+                t = fpath.stat().st_mtime if item.get("filename") else 0
+            except OSError:
+                t = 0
+            # Neu gesehen: jetzt fertig geworden; beim allerersten Lauf: Datei-Zeit bzw. Hinzufüge-Zeit
+            log[f"yt:{vid}"] = {"src": "YouTube", "t": t or (added if first_run else now),
+                                "title": item.get("title") or "", "bytes": int(item.get("size") or 0)}
+        elif status == "error" and vid and any(mk in str(item.get("msg") or "") for mk in BLOCK_MARKERS):
+            key = f"block:{vid}:{int(added)}"
+            log.setdefault(key, {"src": "Sperre", "t": added, "title": item.get("title") or ""})
+
+    for d in (mediathek or {}).get("recent") or []:
+        log.setdefault(f"mt:{d.get('item_id')}", {"src": "Mediathek", "t": float(d.get("completed_at") or now),
+                                                  "title": d.get("title") or "", "bytes": int(d.get("size_bytes") or 0)})
+    for d in (audio or {}).get("recent") or []:
+        log.setdefault(f"au:{d.get('feed_url')}:{d.get('episode_key')}",
+                       {"src": "Audio", "t": float(d.get("downloaded_at") or now),
+                        "title": d.get("title") or "", "bytes": int(d.get("size_bytes") or 0)})
+    lib_root = MEDIA_ROOT / LIBRARY_ROOT_NAME
+    if lib_root.is_dir():
+        for f in lib_root.rglob("*"):
+            if f.suffix.lower() in sorter.VIDEO_EXTS and not f.name.startswith("."):
+                key = f"lib:{f.relative_to(lib_root).as_posix()}"
+                if key not in log:
+                    st = f.stat()
+                    log[key] = {"src": "Bibliothek", "t": st.st_mtime, "title": f.stem, "bytes": st.st_size}
+
+    if len(log) != before:
+        DOWNLOAD_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = DOWNLOAD_LOG_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(log, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(DOWNLOAD_LOG_FILE)
+    return log
+
+
+def _download_stats(log: Dict[str, Dict[str, Any]], days: int = 14) -> Dict[str, Any]:
+    import datetime as _dt
+
+    today = _dt.date.today()
+    day_keys = [(today - _dt.timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
+    per_day = {k: {"date": k, "blocks": 0, "bytes": 0, **{s: 0 for s in STAT_SOURCES}} for k in day_keys}
+    total = {s: 0 for s in STAT_SOURCES}
+    for e in log.values():
+        day = _dt.date.fromtimestamp(float(e.get("t") or 0)).isoformat()
+        src = e.get("src")
+        if src in total:
+            total[src] += 1
+        if day in per_day:
+            if src == "Sperre":
+                per_day[day]["blocks"] += 1
+            elif src in total:
+                per_day[day][src] += 1
+                per_day[day]["bytes"] += int(e.get("bytes") or 0)
+    rows = list(per_day.values())
+    count = lambda r: sum(r[s] for s in STAT_SOURCES)  # noqa: E731
+    last7 = rows[-7:]
+    return {
+        "sources": list(STAT_SOURCES),
+        "days": rows,
+        "today": count(rows[-1]),
+        "yesterday": count(rows[-2]),
+        "avg7": round(sum(count(r) for r in last7) / 7, 1),
+        "youtube_avg7": round(sum(r["YouTube"] for r in last7) / 7, 1),
+        "blocks7": sum(r["blocks"] for r in last7),
+        "total": total,
+        "capacity_per_day": round(86400 / ((METUBE_SLEEP_MIN + METUBE_SLEEP_MAX) / 2 + METUBE_DL_ESTIMATE)),
+    }
+
+
+def _guard_next(metube: Dict[str, Any]) -> Optional[float]:
+    """Frühester Zeitpunkt, an dem der Download-Wächter das nächste gesperrte Video nachschiebt."""
+    import datetime as _dt
+
+    if not metube.get("blocked_count"):
+        return None
+    g = metube.get("guard") or {}
+    t = max(time.time(), float(g.get("next_retry_at") or 0), float(g.get("last_block") or 0) + float(g.get("cooldown") or 0))
+    if metube["active"]:  # Wächter wartet, bis die Warteschlange leer ist
+        last = metube["active"][-1]
+        t = max(t, float(last.get("start_lo") or 0) + METUBE_DL_ESTIMATE)
+    dt = _dt.datetime.fromtimestamp(t)
+    if 1 <= dt.hour < 7:  # Nachtruhe des Wächters (01–07 Uhr)
+        t = dt.replace(hour=7, minute=0, second=0).timestamp()
+    return t
+
+
+def _metube_schedule(active: List[Dict[str, Any]]) -> None:
+    """Schätzt pro MeTube-Eintrag das Startfenster (frühestens/spätestens), direkt in die Einträge."""
+    tmp_dir = MEDIA_ROOT / "YouTube" / ".tmp"
+    lo = hi = time.time()
+    for i, item in enumerate(active):
+        st = item.get("status")
+        if st == "downloading" or item.get("percent") is not None:
+            item["start_lo"] = item["start_hi"] = None
+            eta = float(item.get("eta") or METUBE_DL_ESTIMATE)
+            lo = hi = time.time() + eta
+            continue
+        if st == "postprocessing" and i == 0:
+            # Pause beginnt, wenn MeTube das Vorschaubild schreibt → dessen Zeitstempel = Pausenstart
+            vid = item.get("yt_id") or ""
+            thumbs = list(tmp_dir.glob(f"*[[]{vid}[]].jpg")) if vid else []
+            begun = max((p.stat().st_mtime for p in thumbs), default=0) or time.time()
+            item["pause_since"] = begun
+            item["start_lo"], item["start_hi"] = begun + METUBE_SLEEP_MIN, begun + METUBE_SLEEP_MAX
+        else:
+            item["start_lo"], item["start_hi"] = lo + METUBE_SLEEP_MIN, hi + METUBE_SLEEP_MAX
+        lo = item["start_lo"] + METUBE_DL_ESTIMATE
+        hi = item["start_hi"] + METUBE_DL_ESTIMATE
 
 
 @app.get("/api/overview")
@@ -784,15 +1005,32 @@ async def overview():
     local = results[n + 4] if isinstance(results[n + 4], dict) else {}
 
     settings = load_hub_settings()
+    metube = _summarize_metube(metube_raw)
+    if metube:
+        await asyncio.to_thread(_metube_schedule, metube["active"])
+        metube["guard_next"] = _guard_next(metube)
+        dates = await _fill_upload_dates([x.get("yt_id") for x in metube["active"] + metube["blocked"]] + metube["finished_ids"])
+        metube["uploaded"] = {i: dates[i] for i in [x.get("yt_id") for x in metube["active"] + metube["blocked"]] + metube["finished_ids"] if i in dates}
+        for x in metube["active"] + metube["blocked"]:
+            x["uploaded"] = dates.get(x.get("yt_id") or "")
+    try:
+        dl_log = await asyncio.to_thread(_update_download_log, metube_raw, mediathek_status, audio_status)
+    except Exception:
+        dl_log = {}
 
+    stats = _download_stats(dl_log)
+    timeline = _youtube_timeline(metube)
+    stats["forecast"] = _youtube_forecast(timeline)
+    stats["clusters"] = _youtube_clusters(timeline)
     return {
+        "stats": stats,
         "services": services,
         "storage": local.get("storage", {}),
         "offlinemedia": local.get("offlinemedia", {}),
         "audio_swipe": audio_status,
         "book_swipe": book_status,
         "mediathek_swipe": mediathek_status,
-        "metube": _summarize_metube(metube_raw),
+        "metube": metube,
         "settings": settings,
         "youtube": {
             "youtube_retention_days": settings["youtube_retention_days"],
@@ -1054,3 +1292,80 @@ async def upload(request: Request, name: str, folder: Optional[str] = Query(defa
             sorted_into = f"Videos/{cat}"
 
     return {"ok": True, "folder": sorted_into, "name": dest.name}
+
+
+def _youtube_timeline(metube: Optional[Dict[str, Any]], days: int = 7) -> List[Dict[str, Any]]:
+    """Grobe Prognose pro Video: wann es fertig wird (Laptop wach angenommen).
+
+    Warteschlange: geschätzte Startfenster. Danach die gesperrten Videos über den Wächter:
+    1 Video ≈ Ø-Pause + Laden + ~14 Min. Wächter-Takt, nicht zwischen 01 und 07 Uhr nachgeschoben.
+    """
+    import datetime as _dt
+
+    if not metube:
+        return []
+    out: List[Dict[str, Any]] = []
+    t = time.time()
+    for item in metube.get("active") or []:
+        lo, hi = item.get("start_lo"), item.get("start_hi")
+        t = ((lo + hi) / 2 if lo and hi else t) + METUBE_DL_ESTIMATE
+        out.append({"at": t, "title": item.get("title"), "folder": item.get("folder") or "", "uploaded": item.get("uploaded")})
+    t = max(t, float(metube.get("guard_next") or t))
+    step = (METUBE_SLEEP_MIN + METUBE_SLEEP_MAX) / 2 + METUBE_DL_ESTIMATE + 14 * 60
+    horizon = time.time() + days * 86400
+    for item in metube.get("blocked") or []:
+        dt = _dt.datetime.fromtimestamp(t)
+        if 1 <= dt.hour < 7:
+            t = dt.replace(hour=7, minute=0, second=0).timestamp()
+        t += step
+        if t > horizon:
+            break
+        out.append({"at": t, **item})
+    return out
+
+
+def _youtube_forecast(timeline: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    import collections
+    import datetime as _dt
+
+    per_day = collections.Counter(_dt.date.fromtimestamp(e["at"]).isoformat() for e in timeline)
+    return [{"date": d, "count": c} for d, c in sorted(per_day.items())]
+
+
+def _youtube_clusters(timeline: List[Dict[str, Any]], limit: int = 8) -> List[Dict[str, Any]]:
+    """Aufeinanderfolgende Videos desselben Ordners = ein Cluster mit Zeitfenster."""
+    out: List[Dict[str, Any]] = []
+    for e in timeline:
+        v = {"title": e["title"], "uploaded": e.get("uploaded")}
+        if out and out[-1]["folder"] == e["folder"]:
+            c = out[-1]
+            c["count"] += 1
+            c["end"] = e["at"]
+            c["videos"].append(v)
+        elif len(out) < limit:
+            out.append({"folder": e["folder"], "count": 1, "start": e["at"], "end": e["at"], "videos": [v]})
+        else:
+            break
+    return out
+
+
+@app.get("/api/youtube-plan")
+async def youtube_plan():
+    """Kompakter YouTube-Zeitplan + Statistik, z. B. für die MeTube-Companion-Seite."""
+    data = await overview()
+    stats = data["stats"]
+    return {
+        "now": time.time(),
+        "queue": (data["metube"] or {}).get("active", []),
+        "blocked": (data["metube"] or {}).get("blocked_count", 0),
+        "guard_next": (data["metube"] or {}).get("guard_next"),
+        "forecast": stats["forecast"],
+        "clusters": stats["clusters"],
+        "uploaded": (data["metube"] or {}).get("uploaded", {}),
+        "capacity_per_day": stats["capacity_per_day"],
+        "today": stats["days"][-1]["YouTube"] if stats["days"] else 0,
+        "yesterday": stats["days"][-2]["YouTube"] if len(stats["days"]) > 1 else 0,
+        "avg7": stats["youtube_avg7"],
+        "blocks7": stats["blocks7"],
+        "days": [{"date": r["date"], "count": r["YouTube"], "blocks": r["blocks"]} for r in stats["days"]],
+    }

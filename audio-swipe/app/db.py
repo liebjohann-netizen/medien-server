@@ -363,6 +363,18 @@ def get_episode_history(feed_url: str) -> Dict[str, Dict[str, Any]]:
     return {r["episode_key"]: dict(r) for r in rows}
 
 
+def recent_downloads(days: int = 30) -> List[Dict[str, Any]]:
+    """Fertige Folgen der letzten Tage, für die Download-Statistik im Cockpit."""
+    since = time.time() - days * 86400
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT feed_url, episode_key, title, size_bytes, downloaded_at FROM episode_history "
+            "WHERE downloaded_at >= ? ORDER BY downloaded_at",
+            (since,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def log_activity(
     action: str,
     message: str,

@@ -20,6 +20,105 @@
     Buecher: "#6BBF8E",
   };
 
+  // Diagramm-Farben: validiert (dataviz validate_palette.js, dark, Fläche #131316) – feste Reihenfolge
+  const STAT_COLORS = { YouTube: "#338ced", Mediathek: "#e76624", Audio: "#00a888", Bibliothek: "#d28e05" };
+
+  function fmtClock(ts) {
+    if (!ts) return "–";
+    const d = new Date(ts * 1000);
+    const hm = d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    const dayDiff = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+    return dayDiff === 0 ? hm : dayDiff === 1 ? `morgen ${hm}` : `${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} ${hm}`;
+  }
+
+  function fmtMins(sec) {
+    const m = Math.max(0, Math.round(sec / 60));
+    return m >= 60 ? `${Math.floor(m / 60)} Std. ${m % 60} Min.` : `${m} Min.`;
+  }
+
+  function renderStats(stats) {
+    if (!stats) return;
+    const set = (id, v) => (document.getElementById(id).textContent = v);
+    const days = stats.days || [];
+    const sum = (r) => stats.sources.reduce((a, s) => a + (r[s] || 0), 0);
+    set("statYtToday", String(days.length ? days[days.length - 1].YouTube : 0));
+    set("statYtAvg", String(stats.youtube_avg7).replace(".", ","));
+    set("statYtCap", `max. ~${stats.capacity_per_day}/Tag möglich`);
+    set("statAllToday", String(stats.today));
+    set("statAllSub", `gestern ${stats.yesterday} · Ø ${String(stats.avg7).replace(".", ",")}/Tag`);
+    set("statBlocks", String(stats.blocks7));
+    set("statTotal", String(stats.sources.reduce((a, s) => a + (stats.total[s] || 0), 0)));
+    set("statTotalSub", stats.sources.map((s) => `${s} ${stats.total[s] || 0}`).join(" · "));
+    document.getElementById("statTotalSub").title = document.getElementById("statTotalSub").textContent;
+
+    const fc = stats.forecast || [];
+    document.getElementById("statForecast").innerHTML = fc.length
+      ? `<b>Geplant (YouTube):</b> ` +
+        fc
+          .map((f) => {
+            const d = new Date(f.date + "T12:00:00");
+            const isToday = f.date === new Date().toLocaleDateString("sv-SE");
+            return `${isToday ? "heute noch" : d.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" })} <b>${f.count}</b>`;
+          })
+          .join(" · ") +
+        ` <span class="stat-note">· Schätzung, Laptop muss wach sein</span>`
+      : "<b>Geplant (YouTube):</b> nichts in der Warteschlange";
+
+    // Nächste Cluster: aufeinanderfolgende Videos desselben Ordners mit Zeitfenster
+    const when = (ts) => {
+      const d = new Date(ts * 1000);
+      const today = d.toDateString() === new Date().toDateString();
+      return (today ? "" : d.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" }) + " ") + fmtClock(ts);
+    };
+    document.getElementById("statClusters").innerHTML = (stats.clusters || [])
+      .map(
+        (c) => `<li><details><summary><span class="cl-time">${when(c.start)}${c.count > 1 ? " – " + fmtClock(c.end) : ""}</span>
+          <span class="cl-folder">${escHtml(c.folder || "Unsortiert")}</span><span class="cl-count">${c.count} ${c.count === 1 ? "Video" : "Videos"}</span></summary>
+          <ul>${c.videos.map((v) => `<li>${escHtml(v.title || "")}${v.uploaded ? ` <span class="cl-age">· ${uploadedText(v.uploaded)}</span>` : ""}</li>`).join("")}</ul></details></li>`
+      )
+      .join("");
+
+    // Gestapelte Balken, 14 Tage, eine Achse
+    const max = Math.max(1, ...days.map(sum));
+    const chart = document.getElementById("statChart");
+    chart.innerHTML = days
+      .map((r) => {
+        const total = sum(r);
+        const d = new Date(r.date + "T12:00:00");
+        const label = d.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit" }).replace(".", "");
+        const tip = [
+          d.toLocaleDateString("de-DE", { weekday: "long", day: "2-digit", month: "2-digit" }),
+          `${total} Downloads · ${fmtBytes(r.bytes)}`,
+          ...stats.sources.filter((s) => r[s]).map((s) => `${s}: ${r[s]}`),
+          r.blocks ? `429-Sperren: ${r.blocks}` : "",
+        ].filter(Boolean).join("\n");
+        const segs = stats.sources
+          .filter((s) => r[s] > 0)
+          .map((s) => `<span class="stat-seg" style="height:${(r[s] / max) * 100}%;background:${STAT_COLORS[s]}"></span>`)
+          .join("");
+        return `<div class="stat-col" title="${escHtml(tip)}">
+            <span class="stat-val">${total || ""}</span>
+            <div class="stat-stack">${segs}</div>
+            <span class="stat-day">${escHtml(label)}</span>
+          </div>`;
+      })
+      .join("");
+    document.getElementById("statLegend").innerHTML = stats.sources
+      .map((s) => `<span class="stat-key"><i style="background:${STAT_COLORS[s]}"></i>${escHtml(s)}</span>`)
+      .join("");
+    document.getElementById("statTable").innerHTML =
+      `<tr><th>Tag</th>${stats.sources.map((s) => `<th>${escHtml(s)}</th>`).join("")}<th>429</th><th>Daten</th></tr>` +
+      days
+        .slice()
+        .reverse()
+        .map(
+          (r) => `<tr><td>${escHtml(new Date(r.date + "T12:00:00").toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" }))}</td>${stats.sources
+            .map((s) => `<td>${r[s] || "–"}</td>`)
+            .join("")}<td>${r.blocks || "–"}</td><td>${r.bytes ? escHtml(fmtBytes(r.bytes)) : "–"}</td></tr>`
+        )
+        .join("");
+  }
+
   const SERVER_ONLY_SHADE = "#9D8CE0";
 
   function renderLibrary(lib) {
@@ -52,6 +151,7 @@
 
   let latestData = null;
   let refreshTimer = null;
+  let downloadsRunning = false;
   let quickAudioOnly = false;
   let activeSettingsCat = "sort";
 
@@ -238,24 +338,26 @@
     return item.status || "Aktiv";
   }
 
-  function guardSummaryText(metube) {
-    if (!metube) return "";
-    const blocked = metube.blocked_count || 0;
+  // Upload-Datum + Alter, z. B. "hochgeladen 04.06.2026 (vor 6 Mon.)"
+  function uploadedText(iso) {
+    if (!iso) return "";
+    const d = new Date(iso + "T12:00:00");
+    const days = Math.floor((Date.now() - d) / 86400000);
+    const age = days < 1 ? "heute" : days < 31 ? `vor ${days} T.` : days < 365 ? `vor ${Math.floor(days / 30.4)} Mon.` : `vor ${(days / 365.25).toFixed(1).replace(".", ",")} J.`;
+    return `hochgeladen ${d.toLocaleDateString("de-DE")} (${age})`;
+  }
+
+  function guardSummaryText(metube, stats) {
+    const blocked = metube?.blocked_count || 0;
     if (blocked <= 0) return "";
-    const g = metube.guard;
-    const nowSec = Date.now() / 1000;
-    const hour = new Date().getHours();
-    if (hour >= 1 && hour < 7) {
-      return `${blocked} Videos pausiert (429 · Nachtruhe bis 07:00)`;
+    const parts = [`${blocked} Videos von YouTube gesperrt (429), Wächter reiht sie einzeln neu ein`];
+    if (metube.guard_next) parts.push(`nächstes frühestens ${fmtClock(metube.guard_next)}`);
+    const fc = stats?.forecast || [];
+    if (fc.length) {
+      const last = new Date(fc[fc.length - 1].date + "T12:00:00");
+      parts.push(`laut Plan alle da bis ${last.toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" })}`);
     }
-    if (metube.queue_count > 0) {
-      return `${blocked} Videos warten auf freie Queue (Wächter aktiv)`;
-    }
-    if (g && g.next_retry_at && g.next_retry_at > nowSec) {
-      const mins = Math.max(1, Math.round((g.next_retry_at - nowSec) / 60));
-      return `${blocked} Videos pausiert · nächster Versuch in ~${mins} Min.`;
-    }
-    return `${blocked} Videos im Download-Wächter (429)`;
+    return parts.join(" · ");
   }
 
   // ---- Service Meta Helper ----
@@ -395,33 +497,77 @@
     const warnGb = settings.disk_warn_free_gb ?? 20;
     const isLowDisk = storage.disk_total_bytes > 0 && freeGb < warnGb;
 
-    // Contextual Alerts: Active downloads + Download-Wächter status
+    // Contextual Alerts: Active downloads (one progress bar per video) + Download-Wächter status
+    // pct: 0–100 = Balken, null + running = laufender Streifen, null + !running = wartet
+    const pctOf = (done, total) => (total > 0 ? Math.min(100, (done / total) * 100) : null);
     const activeItems = [];
+    const nowSec = Date.now() / 1000;
     if (metube && Array.isArray(metube.active)) {
-      for (const item of metube.active) {
+      metube.active.forEach((item, idx) => {
+        const st = String(item.status || "").toLowerCase();
+        const pct = item.percent != null ? item.percent : null;
+        let meta;
+        let barPct = pct;
+        if (pct != null) {
+          const parts = [`${Math.round(pct)} %`];
+          if (item.size) parts.push(`${fmtBytes((item.size * pct) / 100)} von ${fmtBytes(item.size)}`);
+          if (item.speed) parts.push(`${fmtBytes(item.speed)}/s`);
+          if (item.eta) parts.push(`noch ${fmtMins(item.eta)}`);
+          meta = parts.join(" · ");
+        } else if (item.pause_since) {
+          const mid = (item.start_lo + item.start_hi) / 2;
+          barPct = Math.min(100, ((nowSec - item.pause_since) / Math.max(1, mid - item.pause_since)) * 100);
+          meta = item.start_lo > nowSec
+            ? `Anti-Sperre-Pause seit ${fmtClock(item.pause_since)} · Start ${fmtClock(item.start_lo)}–${fmtClock(item.start_hi)} (in ${fmtMins(item.start_lo - nowSec)}–${fmtMins(item.start_hi - nowSec)})`
+            : `Anti-Sperre-Pause seit ${fmtClock(item.pause_since)} · Start jetzt fällig (bis ${fmtClock(item.start_hi)})`;
+        } else if (item.start_lo) {
+          meta = `Platz ${idx + 1} · Start ca. ${fmtClock(item.start_lo)}–${fmtClock(item.start_hi)}`;
+        } else {
+          meta = st === "downloading" ? "Lädt…" : "Warteschlange";
+        }
+        if (item.uploaded) meta += ` · ${uploadedText(item.uploaded)}`;
         activeItems.push({
           source: item.folder || "MeTube",
           title: item.title,
-          meta: friendlyDlStatus(item),
+          meta,
+          pct: barPct,
+          running: pct != null || st === "downloading",
         });
-      }
-    }
-    if (mediathek && mediathek.active_downloads > 0) {
-      activeItems.push({
-        source: "MediathekSwipe",
-        title: `${mediathek.active_downloads} Mediathek-Beitrag wird geladen`,
-        meta: "Läuft",
       });
     }
-    if (audio && audio.active_downloads > 0) {
+    for (const d of mediathek?.downloads || []) {
+      const pct = pctOf(d.done, d.total);
       activeItems.push({
-        source: "AudioSwipe",
-        title: `${audio.active_downloads} Audio-Folge(n) in Arbeit`,
-        meta: "Läuft",
+        source: "Mediathek",
+        title: d.title,
+        meta: d.status === "downloading" ? (pct != null ? `${Math.round(pct)} %` : "Lädt…") : "Warteschlange",
+        pct,
+        running: d.status === "downloading",
+      });
+    }
+    for (const d of audio?.downloads || []) {
+      const pct = pctOf(d.done, d.total);
+      activeItems.push({
+        source: d.feed_title || "Audio",
+        title: d.title,
+        meta: pct != null ? `${Math.round(pct)} % · ${fmtBytes(d.done)} / ${fmtBytes(d.total)}` : d.done ? fmtBytes(d.done) : "Startet…",
+        pct,
+        running: true,
+      });
+    }
+    for (const d of storage.library_downloads || []) {
+      activeItems.push({
+        source: `${d.collection} · nur Server`,
+        title: `${d.collection}-Bibliothek: ${d.current}`,
+        meta: `${d.done} / ${d.total} Videos`,
+        pct: pctOf(d.done, d.total),
+        running: true,
       });
     }
 
-    const guardNote = guardSummaryText(metube);
+    downloadsRunning = activeItems.some((it) => it.running);
+    const guardNote = guardSummaryText(metube, data.stats);
+    renderStats(data.stats);
     const activeSection = document.getElementById("activeDownloadsSection");
     const activeList = document.getElementById("activeDownloadsList");
     if (activeItems.length > 0 || guardNote) {
@@ -431,9 +577,14 @@
       const rowsHtml = activeItems
         .map(
           (it) => `
-          <div class="dl-row">
-            <span class="dl-title">${escHtml(it.title)}</span>
-            <span class="dl-meta">${escHtml(it.source)} · ${escHtml(it.meta)}</span>
+          <div class="dl-row${it.running ? "" : " waiting"}">
+            <div class="dl-line">
+              <span class="dl-title">${escHtml(it.title)}</span>
+              <span class="dl-meta">${escHtml(it.source)} · ${escHtml(it.meta)}</span>
+            </div>
+            <div class="dl-bar${it.pct == null && it.running ? " indeterminate" : ""}">
+              <span style="width:${it.pct != null ? it.pct.toFixed(1) : 0}%"></span>
+            </div>
           </div>`
         )
         .join("");
@@ -904,7 +1055,9 @@
       latestData = data;
       renderOverview(data);
       renderSettings(data);
-      scheduleAutoRefresh(data.settings?.auto_refresh_seconds ?? 30);
+      const sec = data.settings?.auto_refresh_seconds ?? 30;
+      // Solange etwas lädt: alle 5 s, damit die Fortschrittsbalken live laufen (0 = aus bleibt aus)
+      scheduleAutoRefresh(downloadsRunning && sec > 0 ? Math.min(sec, 5) : sec);
     } catch (err) {
       if (!silent) toast(`Laden fehlgeschlagen: ${err.message}`, "err");
     } finally {

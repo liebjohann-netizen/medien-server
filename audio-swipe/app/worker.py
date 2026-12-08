@@ -218,6 +218,10 @@ def get_active_downloads_for_feed(feed_url: str) -> List[Dict[str, Any]]:
     ]
 
 
+def get_active_downloads() -> List[Dict[str, Any]]:
+    return [dict(info) for info in _active_downloads.values()]
+
+
 def get_active_downloads_count() -> int:
     return len(_active_downloads)
 
@@ -294,11 +298,14 @@ async def _download_episode_bg(
             ) as client:
                 async with client.stream("GET", audio_url) as resp:
                     resp.raise_for_status()
+                    prog = _active_downloads.get((feed_url, ep_key), {})
+                    prog["total"] = int(resp.headers.get("content-length") or 0)
                     with open(tmp_file, "wb") as out:
                         async for chunk in resp.aiter_bytes(chunk_size=131072):
                             if chunk:
                                 out.write(chunk)
                                 total_bytes += len(chunk)
+                                prog["done"] = total_bytes
 
             if total_bytes < 1024:
                 raise RuntimeError("Heruntergeladene Audiodatei ist leer oder zu klein.")
@@ -351,7 +358,10 @@ def _schedule_downloads(
         _active_downloads[(feed_url, ep_key)] = {
             "key": ep_key,
             "title": ep_title,
+            "feed_title": feed_title,
             "started_at": time.time(),
+            "done": 0,
+            "total": 0,
         }
         db.mark_episode_history(
             feed_url,
