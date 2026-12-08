@@ -109,7 +109,7 @@ FOLDER_META = [
 DEFAULT_HUB_SETTINGS: Dict[str, Any] = {
     "youtube_retention_days": 0,
     "youtube_trash_days": 7,
-    "youtube_protected_folders": ["Serien", "Mediathek", "Musik", "YouTube Audio"],
+    "youtube_protected_folders": ["Serien", "Mediathek", "Musik", "YouTube Audio", "Studyflix"],
     "cleanup_interval_hours": 6,
     "auto_delete_orphan_sidecars": True,
     "auto_sort_enabled": True,
@@ -436,6 +436,92 @@ async def _fetch_json(client: httpx.AsyncClient, url: str, timeout: float = 3.0)
     return None
 
 
+LIBRARY_ROOT_NAME = "Bibliothek"  # ~/Medien/Bibliothek/<Sammlung>/<Thema> ↔ ~/Medien/YouTube/<Sammlung>/<Thema>
+
+
+def _library_topic_dirs(collection: str, topic: str) -> Tuple[Path, Path]:
+    return (MEDIA_ROOT / LIBRARY_ROOT_NAME / collection / topic, MEDIA_ROOT / "YouTube" / collection / topic)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
+
+
+def _library_state_sync() -> List[Dict[str, Any]]:
+    """Server-Bibliothek pro Thema: wie viel davon ist per Hardlink aufs Handy verlinkt?"""
+    root = MEDIA_ROOT / LIBRARY_ROOT_NAME
+    topics: List[Dict[str, Any]] = []
+    if not root.is_dir():
+        return topics
+    for coll in sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        for tdir in sorted(p for p in coll.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            _, phone_dir = _library_topic_dirs(coll.name, tdir.name)
+            videos = phone_videos = 0
+            size = phone_size = 0
+            for f in tdir.iterdir():
+                if f.name.startswith(".") or f.suffix.lower() not in sorter.VIDEO_EXTS:
+                    continue
+                try:
+                    fsize = f.stat().st_size
+                except OSError:
+                    continue
+                videos += 1
+                size += fsize
+                if _same_file(f, phone_dir / f.name):
+                    phone_videos += 1
+                    phone_size += fsize
+            if videos:
+                topics.append({
+                    "collection": coll.name,
+                    "topic": tdir.name,
+                    "videos": videos,
+                    "bytes": size,
+                    "phone_videos": phone_videos,
+                    "phone_bytes": phone_size,
+                })
+    return topics
+
+
+def _library_set_phone_sync(collection: str, topic: str, on_phone: bool) -> Dict[str, Any]:
+    root = MEDIA_ROOT / LIBRARY_ROOT_NAME
+    # Nur existierende, direkte Unterordner zulassen (kein Pfad-Trick über ../)
+    known = {(t["collection"], t["topic"]) for t in _library_state_sync()}
+    if (collection, topic) not in known:
+        raise HTTPException(404, "Thema nicht in der Bibliothek gefunden")
+    src_dir, phone_dir = _library_topic_dirs(collection, topic)
+    changed = 0
+    if on_phone:
+        phone_dir.mkdir(parents=True, exist_ok=True)
+        for f in sorted(src_dir.iterdir()):
+            if f.name.startswith(".") or not f.is_file():
+                continue
+            dst = phone_dir / f.name
+            if dst.exists():
+                continue
+            try:
+                os.link(f, dst)
+                if f.suffix.lower() in sorter.VIDEO_EXTS:
+                    changed += 1
+            except OSError:
+                pass
+    else:
+        if phone_dir.is_dir():
+            for dst in list(phone_dir.iterdir()):
+                # Nur Hardlinks auf die Bibliothek entfernen: das Original bleibt immer erhalten
+                if _same_file(dst, src_dir / dst.name):
+                    dst.unlink()
+                    if dst.suffix.lower() in sorter.VIDEO_EXTS:
+                        changed += 1
+            try:
+                phone_dir.rmdir()
+            except OSError:
+                pass
+    return {"ok": True, "changed": changed}
+
+
 def _collect_local_state_sync() -> Dict[str, Any]:
     folders = []
     total_media_bytes = 0
@@ -570,6 +656,7 @@ def _collect_local_state_sync() -> Dict[str, Any]:
             "youtube_audio": {"bytes": yt_audio_bytes, "items": yt_audio_items},
             "disk_free_bytes": disk_free,
             "disk_total_bytes": disk_total,
+            "library": _library_state_sync(),
         },
         "offlinemedia": {
             "events": events_summary,
@@ -586,6 +673,28 @@ def _collect_local_state_sync() -> Dict[str, Any]:
             "video_folders": video_folders,
         },
     }
+
+
+BLOCK_MARKERS = ("HTTP Error 429", "Too Many Requests", "confirm you", "not a bot", "rate-limited")
+GUARD_STATE_FILE = DATA_DIR / "download-guard.json"
+
+
+def _read_guard_state() -> Optional[Dict[str, Any]]:
+    if not GUARD_STATE_FILE.exists():
+        return None
+    try:
+        raw = json.loads(GUARD_STATE_FILE.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {
+                "last_block": float(raw.get("last_block") or 0),
+                "last_retry": float(raw.get("last_retry") or 0),
+                "next_retry_at": float(raw.get("next_retry_at") or 0),
+                "cooldown": int(raw.get("cooldown") or 0),
+                "probe_mode": bool(raw.get("probe_mode", False)),
+            }
+    except Exception:
+        pass
+    return None
 
 
 def _summarize_metube(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -608,9 +717,27 @@ def _summarize_metube(raw: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]
                     "folder": item.get("folder") or "",
                 }
             )
+    finished_count = 0
+    error_count = 0
+    blocked_count = 0
+    for item in done:
+        if not isinstance(item, dict):
+            continue
+        st = item.get("status")
+        if st == "finished":
+            finished_count += 1
+        elif st == "error":
+            error_count += 1
+            txt = f"{item.get('msg') or ''} {item.get('error') or ''}"
+            if any(m in txt for m in BLOCK_MARKERS):
+                blocked_count += 1
     return {
         "queue_count": len(queue),
         "done_count": len(done),
+        "finished_count": finished_count,
+        "error_count": error_count,
+        "blocked_count": blocked_count,
+        "guard": _read_guard_state(),
         "active": active,
     }
 
@@ -767,6 +894,17 @@ async def empty_youtube_trash():
 async def empty_syncthing_versions():
     res = await asyncio.to_thread(_empty_syncthing_versions_sync)
     return {"ok": True, **res}
+
+
+class LibraryPhonePatch(BaseModel):
+    collection: str
+    topic: str
+    on_phone: bool
+
+
+@app.post("/api/library/phone")
+async def library_phone(payload: LibraryPhonePatch):
+    return await asyncio.to_thread(_library_set_phone_sync, payload.collection, payload.topic, payload.on_phone)
 
 
 @app.post("/api/sort/run")

@@ -9,14 +9,15 @@
   --surface: #131316;
   --surface-elevated: #1B1B20;
   --hairline: #26262C;
-  --hairline-hover: #3A3A44;
-  --text-primary: #F2F2F4;
-  --text-secondary: #8A8A93;
-  --text-muted: #63636B;
-  --pill-bg: #F2F2F4;
+  --hairline-hover: #3F3F4A;
+  --text-primary: #F4F4F6;
+  --text-secondary: #A1A1AA;
+  --text-muted: #7E7E88;
+  --pill-bg: #F4F4F6;
   --pill-fg: #0A0A0C;
   --progress-red: #E53935;
   --status-ok: #52B788;
+  --status-warn: #E5A93C;
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 14px;
@@ -24,6 +25,11 @@
 
 * {
   box-sizing: border-box;
+}
+
+:focus-visible {
+  outline: 2px solid var(--text-secondary);
+  outline-offset: 2px;
 }
 
 html, body {
@@ -331,35 +337,43 @@ code {
   background: var(--progress-red);
 }
 
-/* ==================== SERVICES: PRIMARY 2x2 + COMPACT SYSTEM STRIP ==================== */
+/* ==================== SERVICES: 4-COL APPS + COMPACT SYSTEM STRIP ==================== */
 .apps-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .app-card {
   display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 15px 16px;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
   border-radius: var(--radius-md);
   background: var(--surface);
   border: 1px solid var(--hairline);
   text-decoration: none;
   color: var(--text-primary);
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
 }
 
 .app-card:hover {
   background: var(--surface-elevated);
   border-color: var(--hairline-hover);
+  transform: translateY(-1px);
+}
+
+.app-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .app-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
   background: var(--surface-elevated);
   border: 1px solid var(--hairline);
   color: var(--text-primary);
@@ -374,21 +388,14 @@ code {
 }
 
 .app-body {
-  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-.app-head-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .app-name {
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--text-primary);
@@ -397,19 +404,10 @@ code {
   text-overflow: ellipsis;
 }
 
-.app-sub {
+.app-meta {
   font-size: 12px;
   color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.app-meta {
-  font-size: 11.5px;
-  color: var(--text-muted);
   font-variant-numeric: tabular-nums;
-  margin-top: 3px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -418,7 +416,7 @@ code {
 .app-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 7px;
   flex-shrink: 0;
   color: var(--text-muted);
 }
@@ -430,8 +428,12 @@ code {
 .system-strip {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 12px;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.system-meta.warn {
+  color: var(--status-warn);
 }
 
 .system-row {
@@ -805,11 +807,11 @@ body.dragging .drop-box {
 }
 
 .lib-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  padding: 7px 0;
+  padding: 8px 0;
   border-bottom: 1px solid rgba(38, 38, 44, 0.55);
   font-variant-numeric: tabular-nums;
 }
@@ -826,35 +828,53 @@ body.dragging .drop-box {
 }
 
 .swatch {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
   flex-shrink: 0;
 }
 
 .lib-name {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   color: var(--text-primary);
 }
 
-.lib-sub {
+.lib-count {
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
+  text-align: right;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .lib-size {
   font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-align: right;
+  min-width: 68px;
 }
 
 .lib-size.empty {
   color: var(--text-muted);
+  font-weight: 400;
+}
+
+.text-link.warn {
+  color: var(--status-warn);
+}
+
+.text-link.warn:hover {
+  color: #F4C973;
+}
+
+.dl-guard-note {
+  padding: 8px 16px;
+  background: var(--bar);
+  border-top: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--status-warn);
+  font-variant-numeric: tabular-nums;
 }
 
 .library-foot {
@@ -1256,8 +1276,95 @@ body.dragging .drop-box {
   border-color: rgba(229, 57, 53, 0.7);
 }
 
+/* ==================== HANDY / SERVER SPLIT & BIBLIOTHEK AUF ABRUF ==================== */
+.phone-split {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -6px 16px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.phone-split b {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.ondemand-list {
+  padding: 4px 0;
+}
+
+.ondemand-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.ondemand-row:last-child {
+  border-bottom: 0;
+}
+
+.ondemand-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ondemand-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.ondemand-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ondemand-state {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ondemand-row.on .ondemand-state {
+  color: var(--status-ok, #4ADE80);
+}
+
 /* ==================== RESPONSIVE ==================== */
 @media (max-width: 820px) {
+  .ondemand-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .ondemand-state {
+    grid-column: 1;
+  }
+
+  .ondemand-row .btn {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+
+  .dl-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .dl-title {
+    max-width: 100%;
+  }
+
+  .apps-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .workspace-grid {
     grid-template-columns: 1fr;
   }
@@ -1302,7 +1409,6 @@ body.dragging .drop-box {
 }
 
 @media (max-width: 680px) {
-  .apps-grid,
   .system-strip {
     grid-template-columns: 1fr;
   }

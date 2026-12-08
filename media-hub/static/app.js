@@ -12,13 +12,41 @@
     arrow: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="7" y1="17" x2="17" y2="7"/><polyline points="8 7 17 7 17 16"/></svg>`,
   };
 
-  // Monochrome stepped shades matching OfflineMedia palette
+  // Muted, clearly distinguishable shades for the dark storage bar & legend
   const STORAGE_SHADES = {
-    YouTube: "#F2F2F4",
-    Podcasts: "#9A9AA3",
-    Hoerbuecher: "#63636B",
-    Buecher: "#3A3A44",
+    YouTube: "#E4E4E8",
+    Podcasts: "#6B9BD2",
+    Hoerbuecher: "#D9A45B",
+    Buecher: "#6BBF8E",
   };
+
+  const SERVER_ONLY_SHADE = "#9D8CE0";
+
+  function renderLibrary(lib) {
+    const section = document.getElementById("librarySection");
+    section.classList.toggle("hidden", lib.length === 0);
+    const onPhone = lib.filter((t) => t.phone_videos > 0).length;
+    document.getElementById("libraryHint").textContent = `${onPhone}/${lib.length} Themen auf dem Handy`;
+    document.getElementById("libraryTopics").innerHTML = lib
+      .map((t) => {
+        const full = t.phone_videos >= t.videos;
+        const none = t.phone_videos === 0;
+        const state = none ? "nur Server" : full ? "auf dem Handy" : `${t.phone_videos}/${t.videos} auf dem Handy`;
+        return `
+        <div class="ondemand-row${none ? "" : " on"}">
+          <div class="ondemand-copy">
+            <span class="ondemand-name">${escHtml(t.topic)}</span>
+            <span class="ondemand-meta">${escHtml(t.collection)} · ${t.videos} Videos · ${escHtml(fmtBytes(t.bytes))}</span>
+          </div>
+          <span class="ondemand-state">${escHtml(state)}</span>
+          <button class="btn sm ${none || !full ? "primary" : "secondary"}" type="button"
+            data-coll="${escHtml(t.collection)}" data-topic="${escHtml(t.topic)}" data-on="${full ? "0" : "1"}">
+            ${full ? "Vom Handy nehmen" : none ? "Aufs Handy" : "Rest aufs Handy"}
+          </button>
+        </div>`;
+      })
+      .join("");
+  }
 
   const VALID_SETTINGS_CATS = ["sort", "automation", "cleanup", "maintenance"];
 
@@ -200,6 +228,36 @@
     }
   }
 
+  // ---- Friendly MeTube status label ----
+  function friendlyDlStatus(item) {
+    if (item.percent != null) return `Lädt ${Math.round(item.percent)}%`;
+    const st = String(item.status || "").toLowerCase();
+    if (st === "postprocessing") return "Pause / Vorbereitung";
+    if (st === "queued" || st === "pending") return "Warteschlange";
+    if (st === "downloading") return "Lädt…";
+    return item.status || "Aktiv";
+  }
+
+  function guardSummaryText(metube) {
+    if (!metube) return "";
+    const blocked = metube.blocked_count || 0;
+    if (blocked <= 0) return "";
+    const g = metube.guard;
+    const nowSec = Date.now() / 1000;
+    const hour = new Date().getHours();
+    if (hour >= 1 && hour < 7) {
+      return `${blocked} Videos pausiert (429 · Nachtruhe bis 07:00)`;
+    }
+    if (metube.queue_count > 0) {
+      return `${blocked} Videos warten auf freie Queue (Wächter aktiv)`;
+    }
+    if (g && g.next_retry_at && g.next_retry_at > nowSec) {
+      const mins = Math.max(1, Math.round((g.next_retry_at - nowSec) / 60));
+      return `${blocked} Videos pausiert · nächster Versuch in ~${mins} Min.`;
+    }
+    return `${blocked} Videos im Download-Wächter (429)`;
+  }
+
   // ---- Service Meta Helper ----
   function serviceMetaText(svc, data) {
     const storage = data.storage || {};
@@ -211,7 +269,7 @@
 
     if (svc.id === "companion") {
       const f = folderMap["YouTube"];
-      return f ? `${f.items} Videos · ${fmtBytes(f.bytes)}` : `Port :${svc.port}`;
+      return f ? `${f.items} Videos` : `Port :${svc.port}`;
     }
     if (svc.id === "mediathek-swipe") {
       const mItems = storage.mediathek?.items ?? mediathek?.mediathek_count ?? 0;
@@ -228,48 +286,51 @@
     if (svc.id === "book-swipe") {
       const b = folderMap["Buecher"];
       const cnt = b ? b.items : book?.kavita_library_count || 0;
-      return `${cnt} Bücher bereit`;
+      return `${cnt} Bücher`;
     }
     if (svc.id === "metube") {
       if (metube) {
-        return metube.queue_count > 0
-          ? `${metube.queue_count} aktiv · ${metube.done_count} erledigt`
-          : `${metube.done_count} im Verlauf`;
+        const parts = [];
+        if (metube.queue_count > 0) parts.push(`${metube.queue_count} in Queue`);
+        if (metube.blocked_count > 0) parts.push(`${metube.blocked_count} pausiert (429)`);
+        if (!parts.length) parts.push(`${metube.finished_count ?? metube.done_count} fertig`);
+        return parts.join(" · ");
       }
       return `Port :${svc.port}`;
     }
     if (svc.id === "syncthing") {
       const stv = storage.syncthing_versions;
-      return stv && stv.bytes > 0 ? `Papierkorb: ${fmtBytes(stv.bytes)}` : "Geräte-Sync aktiv";
+      return "Geräte-Sync aktiv";
     }
     return `Port :${svc.port}`;
   }
 
-  // ---- Build Primary App Card (2x2) ----
+  // ---- Build Primary App Card (4-col compact launcher) ----
   function buildAppCard(svc, data) {
     const a = document.createElement("a");
     a.className = "app-card";
     a.href = tileUrl(svc);
     a.target = "_blank";
     a.rel = "noopener";
+    a.title = svc.subtitle || svc.name;
 
     const iconSvg = ICONS[svc.icon] || ICONS.download;
     const meta = serviceMetaText(svc, data);
     const dotClass = svc.online ? "online" : "offline";
     const statusLabel = svc.online ? "Online" : "Offline";
+    const shortName = svc.id === "companion" ? "YouTube" : svc.name;
 
     a.innerHTML = `
-      <div class="app-icon">${iconSvg}</div>
-      <div class="app-body">
-        <div class="app-head-row">
-          <span class="app-name">${escHtml(svc.name)}</span>
+      <div class="app-top">
+        <div class="app-icon">${iconSvg}</div>
+        <div class="app-right" title="${statusLabel}">
+          <span class="status-dot ${dotClass}" aria-label="${statusLabel}"></span>
+          ${ICONS.arrow}
         </div>
-        <div class="app-sub">${escHtml(svc.subtitle)}</div>
-        <div class="app-meta">${escHtml(meta)}</div>
       </div>
-      <div class="app-right" title="${statusLabel}">
-        <span class="status-dot ${dotClass}" aria-label="${statusLabel}"></span>
-        ${ICONS.arrow}
+      <div class="app-body">
+        <div class="app-name">${escHtml(shortName)}</div>
+        <div class="app-meta">${escHtml(meta)}</div>
       </div>
     `;
     return a;
@@ -287,12 +348,14 @@
     const meta = serviceMetaText(svc, data);
     const dotClass = svc.online ? "online" : "offline";
     const statusLabel = svc.online ? "Online" : "Offline";
+    const warnMeta =
+      svc.id === "metube" && (data.metube?.blocked_count || 0) > 0;
 
     a.innerHTML = `
       <div class="system-icon">${iconSvg}</div>
       <div class="system-copy">
         <span class="system-name">${escHtml(svc.name)}</span>
-        <span class="system-meta">${escHtml(meta)}</span>
+        <span class="system-meta${warnMeta ? " warn" : ""}">${escHtml(meta)}</span>
       </div>
       <div class="system-right" title="${statusLabel}">
         <span class="status-dot ${dotClass}" aria-label="${statusLabel}"></span>
@@ -319,19 +382,28 @@
     const summaryDot = document.getElementById("summaryDot");
     summaryDot.className = `status-dot ${allOnline ? "online" : "offline"}`;
     document.getElementById("summaryText").textContent =
-      `${onlineCount}/${services.length} Dienste online · ${fmtBytes(storage.disk_free_bytes)} frei`;
+      `${allOnline ? "Alle Dienste online" : `${services.length - onlineCount} Dienst(e) offline`} · ${fmtBytes(storage.disk_free_bytes)} frei`;
 
     const servicesHint = document.getElementById("servicesStatusHint");
-    servicesHint.textContent = allOnline
-      ? `${onlineCount}/${services.length} online`
-      : `${services.length - onlineCount} offline`;
+    servicesHint.textContent = allOnline ? "" : `${onlineCount}/${services.length} online`;
 
-    // Contextual Alerts: Active downloads
+    // Shared storage numbers
+    const ytTrash = storage.youtube_trash || { bytes: 0, files: 0 };
+    const stVers = storage.syncthing_versions || { bytes: 0, files: 0 };
+    const trashTotalBytes = (ytTrash.bytes || 0) + (stVers.bytes || 0);
+    const freeGb = (storage.disk_free_bytes || 0) / (1024 ** 3);
+    const warnGb = settings.disk_warn_free_gb ?? 20;
+    const isLowDisk = storage.disk_total_bytes > 0 && freeGb < warnGb;
+
+    // Contextual Alerts: Active downloads + Download-Wächter status
     const activeItems = [];
     if (metube && Array.isArray(metube.active)) {
       for (const item of metube.active) {
-        const pct = item.percent != null ? `${Math.round(item.percent)}%` : item.status;
-        activeItems.push({ source: "MeTube", title: item.title, meta: pct });
+        activeItems.push({
+          source: item.folder || "MeTube",
+          title: item.title,
+          meta: friendlyDlStatus(item),
+        });
       }
     }
     if (mediathek && mediathek.active_downloads > 0) {
@@ -349,12 +421,14 @@
       });
     }
 
+    const guardNote = guardSummaryText(metube);
     const activeSection = document.getElementById("activeDownloadsSection");
     const activeList = document.getElementById("activeDownloadsList");
-    if (activeItems.length > 0) {
+    if (activeItems.length > 0 || guardNote) {
       activeSection.classList.remove("hidden");
-      document.getElementById("activeDownloadsHint").textContent = `${activeItems.length} aktiv`;
-      activeList.innerHTML = activeItems
+      document.getElementById("activeDownloadsHint").textContent =
+        activeItems.length > 0 ? `${activeItems.length} aktiv` : "Wächter pausiert";
+      const rowsHtml = activeItems
         .map(
           (it) => `
           <div class="dl-row">
@@ -363,6 +437,8 @@
           </div>`
         )
         .join("");
+      const guardHtml = guardNote ? `<div class="dl-guard-note">${escHtml(guardNote)}</div>` : "";
+      activeList.innerHTML = rowsHtml + guardHtml;
     } else {
       activeSection.classList.add("hidden");
       activeList.innerHTML = "";
@@ -384,9 +460,6 @@
     }
 
     // Contextual Alerts: Low disk warning
-    const freeGb = (storage.disk_free_bytes || 0) / (1024 ** 3);
-    const warnGb = settings.disk_warn_free_gb ?? 20;
-    const isLowDisk = storage.disk_total_bytes > 0 && freeGb < warnGb;
     const diskWarnBanner = document.getElementById("diskWarnBanner");
     if (isLowDisk) {
       diskWarnBanner.classList.remove("hidden");
@@ -437,7 +510,15 @@
     }
 
     // Tier 2 Right: Unified Library & Storage Card
-    document.getElementById("mediaTotalLabel").textContent = fmtBytes(storage.total_media_bytes);
+    const lib = storage.library || [];
+    const serverOnlyBytes = lib.reduce((a, t) => a + (t.bytes - t.phone_bytes), 0);
+    const phoneBytes = storage.total_media_bytes || 0;
+    document.getElementById("mediaTotalLabel").textContent = fmtBytes(phoneBytes + serverOnlyBytes);
+    const phonePct = phoneBytes + serverOnlyBytes > 0 ? Math.round((phoneBytes / (phoneBytes + serverOnlyBytes)) * 100) : 100;
+    document.getElementById("phoneSplitLine").innerHTML =
+      `<span><b>Auf dem Handy</b> ${escHtml(fmtBytes(phoneBytes))} · ${phonePct} %</span>` +
+      `<span><b>Nur auf dem Server</b> ${escHtml(fmtBytes(serverOnlyBytes))}</span>`;
+    renderLibrary(lib);
     const diskLine = document.getElementById("diskLine");
     diskLine.classList.toggle("warn", isLowDisk);
     diskLine.textContent = `${fmtBytes(storage.disk_free_bytes)} frei von ${fmtBytes(storage.disk_total_bytes)}`;
@@ -445,7 +526,8 @@
     const bar = document.getElementById("storageBar");
     bar.classList.toggle("disk-warn", isLowDisk);
     bar.innerHTML = "";
-    const total = storage.total_media_bytes || 0;
+    // Bar = whole disk: media segments, then other used space, rest stays empty (= free)
+    const total = storage.disk_total_bytes || 0;
 
     const rowsEl = document.getElementById("libraryRows");
     rowsEl.innerHTML = "";
@@ -460,7 +542,7 @@
       if (total > 0 && f.bytes > 0) {
         const seg = document.createElement("div");
         seg.className = "storage-seg";
-        seg.style.width = `${Math.max(1.5, (f.bytes / total) * 100)}%`;
+        seg.style.width = `${Math.max(0.6, (f.bytes / total) * 100)}%`;
         seg.style.background = shade;
         seg.title = `${f.label}: ${fmtBytes(f.bytes)}`;
         bar.appendChild(seg);
@@ -487,11 +569,40 @@
         <div class="lib-row-left">
           <span class="swatch" style="background:${shade}"></span>
           <span class="lib-name">${escHtml(f.label)}</span>
-          <span class="lib-sub">${escHtml(subParts.join(" · "))}</span>
         </div>
+        <span class="lib-count">${escHtml(subParts.join(" · "))}</span>
         <span class="lib-size${f.bytes > 0 ? "" : " empty"}">${escHtml(fmtBytes(f.bytes))}</span>
       `;
       rowsEl.appendChild(row);
+    }
+
+    if (serverOnlyBytes > 0) {
+      const seg = document.createElement("div");
+      seg.className = "storage-seg";
+      seg.style.width = `${Math.max(0.6, (serverOnlyBytes / total) * 100)}%`;
+      seg.style.background = SERVER_ONLY_SHADE;
+      seg.title = `Bibliothek, nur Server: ${fmtBytes(serverOnlyBytes)}`;
+      bar.appendChild(seg);
+      const row = document.createElement("div");
+      row.className = "lib-row";
+      row.innerHTML = `
+        <div class="lib-row-left">
+          <span class="swatch" style="background:${SERVER_ONLY_SHADE}"></span>
+          <span class="lib-name">Bibliothek</span>
+        </div>
+        <span class="lib-count">nur Server · ${lib.reduce((a, t) => a + t.videos - t.phone_videos, 0)} Videos</span>
+        <span class="lib-size">${escHtml(fmtBytes(serverOnlyBytes))}</span>`;
+      rowsEl.appendChild(row);
+    }
+
+    const otherUsed = total - (storage.disk_free_bytes || 0) - phoneBytes - serverOnlyBytes;
+    if (total > 0 && otherUsed > 0) {
+      const seg = document.createElement("div");
+      seg.className = "storage-seg";
+      seg.style.width = `${(otherUsed / total) * 100}%`;
+      seg.style.background = "#4A4A52";
+      seg.title = `Sonstiges (System, Programme): ${fmtBytes(otherUsed)}`;
+      bar.appendChild(seg);
     }
 
     // Footer: Sync events + Trash jump link
@@ -501,9 +612,8 @@
         ? `Rückkanal: ${ev.total} Events (${ev.likes || 0} Likes · ${ev.neutral || 0} Neutral · ${ev.dislikes || 0} Dislikes)`
         : "YouTube-Rückkanal bereit";
 
-    const ytTrash = storage.youtube_trash || { bytes: 0, files: 0 };
-    const stVers = storage.syncthing_versions || { bytes: 0, files: 0 };
-    const trashTotalBytes = (ytTrash.bytes || 0) + (stVers.bytes || 0);
+    const maintBtn = document.getElementById("btnOpenMaintenance");
+    maintBtn.classList.toggle("warn", isLowDisk);
     document.getElementById("trashSummaryLine").textContent =
       trashTotalBytes > 0 ? `Papierkörbe: ${fmtBytes(trashTotalBytes)}` : "Wartung";
   }
@@ -532,9 +642,13 @@
     const ytTrash = storage.youtube_trash || { files: 0, bytes: 0 };
     const stv = storage.syncthing_versions || { files: 0, bytes: 0 };
     const orph = om.orphans || { count: 0, bytes: 0 };
+    const maintBytes = (ytTrash.bytes || 0) + (stv.bytes || 0) + (orph.bytes || 0);
     const maintCount = (ytTrash.files || 0) + (stv.files || 0) + (orph.count || 0);
     const badgeMaint = document.getElementById("badgeMaintenance");
-    if (maintCount > 0) {
+    if (maintBytes >= 100 * 1024 * 1024) {
+      badgeMaint.textContent = fmtBytes(maintBytes);
+      badgeMaint.classList.remove("hidden");
+    } else if (maintCount > 0) {
       badgeMaint.textContent = String(maintCount);
       badgeMaint.classList.remove("hidden");
     } else {
@@ -800,6 +914,23 @@
 
   // ---- Bind Static Event Listeners ----
   document.getElementById("btnRefresh").addEventListener("click", () => loadOverview(false));
+  document.getElementById("libraryTopics").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-topic]");
+    if (!btn) return;
+    const onPhone = btn.dataset.on === "1";
+    btn.disabled = true;
+    try {
+      const res = await api("/api/library/phone", {
+        method: "POST",
+        body: JSON.stringify({ collection: btn.dataset.coll, topic: btn.dataset.topic, on_phone: onPhone }),
+      });
+      toast(onPhone ? `${res.changed} Videos gehen per Sync aufs Handy` : `${res.changed} Videos vom Handy genommen, bleiben auf dem Server`);
+      loadOverview(false);
+    } catch (err) {
+      toast(err.message, "err");
+      btn.disabled = false;
+    }
+  });
   document.getElementById("btnOpenMaintenance").addEventListener("click", () => setView("settings", "maintenance"));
   document.getElementById("btnBannerMaintenance").addEventListener("click", () => setView("settings", "maintenance"));
 

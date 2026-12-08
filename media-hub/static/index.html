@@ -54,6 +54,7 @@
   <main class="shell">
     <!-- ==================== VIEW: OVERVIEW ==================== -->
     <div id="viewOverview" class="view active">
+
       <!-- CONTEXTUAL ALERTS (only visible when actionable) -->
       <div class="alerts-stack" id="alertsStack">
         <section class="alert-block hidden" id="activeDownloadsSection">
@@ -85,11 +86,11 @@
         </section>
       </div>
 
-      <!-- TIER 1: SERVICES (PRIMARY 2x2 + SECONDARY COMPACT 2-COL STRIP) -->
+      <!-- TIER 1: LAUNCHER (4-COL APPS + COMPACT SYSTEM STRIP) -->
       <section class="section">
         <div class="section-head">
-          <h2>Dienste</h2>
-          <span class="section-hint" id="servicesStatusHint">Entdecken, Laden &amp; Sync</span>
+          <h2>Entdecken &amp; System</h2>
+          <span class="section-hint" id="servicesStatusHint"></span>
         </div>
         <div class="apps-grid" id="discoverTiles"></div>
         <div class="system-strip" id="systemTiles"></div>
@@ -98,21 +99,15 @@
       <!-- TIER 2: BALANCED 2-COL WORKSPACE (ADD MEDIA + LIBRARY & STORAGE) -->
       <section class="section">
         <div class="workspace-grid">
-          <!-- LEFT: MEDIEN HINZUFÜGEN -->
+          <!-- LEFT: SCHNELL HINZUFÜGEN -->
           <div class="workspace-col">
             <div class="section-head">
-              <h2>Medien hinzufügen</h2>
-              <div class="target-select-wrap">
-                <label class="target-label" for="uploadTargetSelect">Ziel</label>
-                <select id="uploadTargetSelect" class="select-compact" title="Zielordner für Links und Uploads">
-                  <option value="auto">Automatisch</option>
-                </select>
-              </div>
+              <h2>Schnell hinzufügen</h2>
+              <span class="section-hint">Link oder Datei</span>
             </div>
 
             <div class="surface-card intake-card">
               <form class="quick-url-block" id="quickUrlForm">
-                <div class="intake-label">Per Link (MeTube)</div>
                 <div class="quick-url-row">
                   <div class="quick-url-input-wrap">
                     <svg class="input-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -128,10 +123,16 @@
                       required
                     />
                   </div>
+                  <button type="submit" class="btn primary" id="btnQuickUrl">Laden</button>
                 </div>
                 <div class="quick-url-foot">
                   <button type="button" class="chip sm" id="quickAudioToggle" aria-pressed="false">Nur Audio</button>
-                  <button type="submit" class="btn primary sm" id="btnQuickUrl">Laden</button>
+                  <div class="target-select-wrap">
+                    <label class="target-label" for="uploadTargetSelect">Ziel</label>
+                    <select id="uploadTargetSelect" class="select-compact" title="Zielordner für Links und Uploads">
+                      <option value="auto">Automatisch</option>
+                    </select>
+                  </div>
                 </div>
               </form>
 
@@ -139,7 +140,6 @@
 
               <label class="drop-zone" id="dropZone">
                 <input type="file" id="dropInput" multiple hidden />
-                <div class="intake-label">Per Datei (Drag &amp; Drop)</div>
                 <div class="drop-box">
                   <div class="drop-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -149,7 +149,7 @@
                     </svg>
                   </div>
                   <div class="drop-copy">
-                    <div class="drop-title">Dateien ablegen oder auswählen</div>
+                    <div class="drop-title">Dateien hier ablegen oder auswählen</div>
                     <div class="drop-sub">EPUB, PDF · MP4, MKV, WebM · MP3, M4B</div>
                   </div>
                 </div>
@@ -175,6 +175,7 @@
               </div>
 
               <div class="storage-bar" id="storageBar"></div>
+              <div class="phone-split" id="phoneSplitLine"></div>
 
               <div class="library-rows" id="libraryRows"></div>
 
@@ -183,7 +184,7 @@
               <div class="library-foot">
                 <span class="library-foot-sync" id="syncSummaryLine">Rückkanal bereit</span>
                 <button class="text-link" id="btnOpenMaintenance" type="button">
-                  <span id="trashSummaryLine">Papierkörbe leer</span>
+                  <span id="trashSummaryLine">Wartung</span>
                   <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <polyline points="9 18 15 12 9 6" />
                   </svg>
@@ -192,6 +193,15 @@
             </div>
           </div>
         </div>
+      </section>
+
+      <!-- TIER 3: SERVER-BIBLIOTHEK, AUF ABRUF AUFS HANDY -->
+      <section class="section hidden" id="librarySection">
+        <div class="section-head">
+          <h2>Bibliothek · auf Abruf</h2>
+          <span class="section-hint" id="libraryHint">bleibt immer auf dem Server</span>
+        </div>
+        <div class="surface-card ondemand-list" id="libraryTopics"></div>
       </section>
     </div>
 
