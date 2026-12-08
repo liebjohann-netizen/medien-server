@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import re
 import time
@@ -8,6 +10,8 @@ import httpx
 
 USER_AGENT = "BookSwipe/1.0 (+http://localhost:8084)"
 BOOKS_ROOT = Path(os.environ.get("BOOKS_ROOT", "/books"))
+BOOK_EXTS = {".epub", ".pdf", ".cbz", ".cbr", ".mobi"}
+BOOK_CODE_RE = re.compile(r"\[((?:pg|bk)-\d+|[A-Za-z0-9_-]{6,32})\]", re.I)
 
 _PAGE_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]], Optional[str]]] = {}
 _PREVIEW_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
@@ -27,10 +31,68 @@ TOPIC_MAP: Dict[str, str] = {
 }
 
 
+def strip_book_code(text: str) -> str:
+    return re.sub(r"\s*\[(?:pg-\d+|bk-[a-z0-9]+|[A-Za-z0-9_-]{6,32})\]\s*$", "", text or "", flags=re.I).strip()
+
+
+def book_code_from_id(book_id: str) -> str:
+    raw = (book_id or "").strip()
+    m = re.match(r"^(?:gutenberg:|pg-)(\d+)$", raw, flags=re.I)
+    if m:
+        return f"pg-{m.group(1)}"
+    if re.match(r"^(?:pg|bk)-[a-z0-9]+$", raw, flags=re.I):
+        return raw.lower()
+    digest = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:10]
+    return f"bk-{digest}"
+
+
 def norm_title(text: str) -> str:
-    s = (text or "").lower()
+    s = strip_book_code(text or "").lower()
     s = re.sub(r"[^a-z0-9äöüß]+", " ", s).strip()
     return s
+
+
+def primary_title(text: str) -> str:
+    """Title before subtitle punctuation (:, ;, —, –) for gentle duplicate matching."""
+    cleaned = strip_book_code(text or "")
+    head = re.split(r"\s*[:;—–]\s*", cleaned, maxsplit=1)[0]
+    return norm_title(head)
+
+
+def author_surname(author: str) -> str:
+    parts = [p for p in re.split(r"[^a-z0-9äöüß]+", (author or "").lower()) if len(p) >= 3]
+    return parts[-1] if parts else ""
+
+
+def _archive_path() -> Path:
+    return BOOKS_ROOT / ".downloaded-ids.txt"
+
+
+def _meta_path() -> Path:
+    return BOOKS_ROOT / ".books-meta.json"
+
+
+def record_downloaded_book_id(book_id: str, title: str, author: str = "") -> str:
+    """Persistently records a book code in ~/Medien/Buecher/.downloaded-ids.txt (never cleared)."""
+    code = book_code_from_id(book_id)
+    if not BOOKS_ROOT.exists():
+        return code
+    path = _archive_path()
+    existing: Set[str] = set()
+    try:
+        if path.exists():
+            for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                cid = line.split("\t", 1)[0].strip().lower()
+                if cid:
+                    existing.add(cid)
+        if code.lower() not in existing:
+            clean_title = (title or "").replace("\t", " ").replace("\n", " ").strip()
+            clean_author = (author or "").replace("\t", " ").replace("\n", " ").strip()
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(f"{code}\t{clean_title}\t{clean_author}\n")
+    except OSError:
+        pass
+    return code
 
 
 def format_author(authors: List[Dict[str, Any]]) -> str:
@@ -52,24 +114,115 @@ def safe_name(text: str, max_len: int = 85) -> str:
     return (cleaned[:max_len] or "Book").strip()
 
 
-def scan_existing_book_titles() -> Tuple[Set[str], int]:
-    owned: Set[str] = set()
+def _extract_codes(text: str) -> Set[str]:
+    found: Set[str] = set()
+    for m in BOOK_CODE_RE.finditer(text or ""):
+        c = m.group(1).lower()
+        found.add(c)
+        if c.startswith("pg-"):
+            found.add(f"gutenberg:{c[3:]}")
+    return found
+
+
+def scan_existing_books() -> Tuple[Set[str], Set[str], Set[Tuple[str, str]], int]:
+    """Recursively scans BOOKS_ROOT, .books-meta.json, and .downloaded-ids.txt.
+
+    Returns (owned_codes, owned_titles, owned_title_author_pairs, disk_book_count).
+    """
+    owned_codes: Set[str] = set()
+    owned_titles: Set[str] = set()
+    owned_pairs: Set[Tuple[str, str]] = set()
     book_count = 0
+
     if not BOOKS_ROOT.exists():
-        return owned, 0
+        return owned_codes, owned_titles, owned_pairs, 0
+
+    def _add_title(title_str: str, author_str: str = "") -> None:
+        nt = norm_title(title_str)
+        if nt:
+            owned_titles.add(nt)
+        pt = primary_title(title_str)
+        sn = author_surname(author_str)
+        if pt and sn:
+            owned_pairs.add((pt, sn))
+        elif pt and len(pt) >= 12:
+            owned_titles.add(pt)
+
+    # 1) Recursive disk scan across all genre subfolders
     try:
-        for entry in BOOKS_ROOT.iterdir():
-            name = entry.stem if entry.is_file() else entry.name
-            if not name or name.startswith("."):
-                continue
-            book_count += 1
-            owned.add(norm_title(name))
-            if " - " in name:
-                title_part = name.split(" - ", 1)[0]
-                owned.add(norm_title(title_part))
+        for root, dirs, files in os.walk(BOOKS_ROOT):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            root_path = Path(root)
+            for fn in files:
+                if fn.startswith(".") or ".syncthing." in fn or fn.endswith(".part"):
+                    continue
+                f = root_path / fn
+                if f.suffix.lower() not in BOOK_EXTS:
+                    continue
+                book_count += 1
+                stem = f.stem
+                owned_codes |= _extract_codes(stem)
+                parent_name = root_path.name if root_path != BOOKS_ROOT else ""
+                owned_codes |= _extract_codes(parent_name)
+
+                author_guess = ""
+                if " - " in parent_name:
+                    p_title, p_author = strip_book_code(parent_name).rsplit(" - ", 1)
+                    author_guess = p_author.strip()
+                    _add_title(p_title, author_guess)
+                if " - " in stem:
+                    f_title, f_author = strip_book_code(stem).rsplit(" - ", 1)
+                    _add_title(f_title, f_author.strip())
+                else:
+                    _add_title(stem, author_guess)
     except OSError:
         pass
-    return owned, book_count
+
+    # 2) .books-meta.json (written by auto-sort-media.py with Gutenberg IDs from OPF)
+    meta_file = _meta_path()
+    if meta_file.exists():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            for rel, entry in meta.items():
+                if not isinstance(entry, dict):
+                    continue
+                raw_id = str(entry.get("id") or entry.get("book_id") or "").strip()
+                if raw_id:
+                    c = book_code_from_id(raw_id)
+                    owned_codes.add(c)
+                    if c.startswith("pg-"):
+                        owned_codes.add(f"gutenberg:{c[3:]}")
+                owned_codes |= _extract_codes(rel)
+        except Exception:
+            pass
+
+    # 3) Permanent .downloaded-ids.txt archive (remembers books even after reading & deleting)
+    arch = _archive_path()
+    if arch.exists():
+        try:
+            for line in arch.read_text(encoding="utf-8", errors="ignore").splitlines():
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                parts = s.split("\t")
+                raw_code = parts[0].strip().lower()
+                if raw_code:
+                    owned_codes.add(raw_code)
+                    if raw_code.startswith("pg-"):
+                        owned_codes.add(f"gutenberg:{raw_code[3:]}")
+                    elif raw_code.startswith("gutenberg:"):
+                        owned_codes.add(f"pg-{raw_code.split(':', 1)[1]}")
+                if len(parts) >= 2 and parts[1].strip():
+                    _add_title(parts[1].strip(), parts[2].strip() if len(parts) >= 3 else "")
+        except OSError:
+            pass
+
+    return owned_codes, owned_titles, owned_pairs, book_count
+
+
+def scan_existing_book_titles() -> Tuple[Set[str], int]:
+    _, owned_titles, _, count = scan_existing_books()
+    return owned_titles, count
 
 
 def _pick_epub_url(formats: Dict[str, str]) -> str:
@@ -114,6 +267,7 @@ def _parse_book(b: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     genre = subjects[0] if subjects else "Literatur"
     return {
         "book_id": f"gutenberg:{gid}",
+        "code": f"pg-{gid}",
         "gutenberg_id": int(gid),
         "title": title,
         "author": author,
@@ -152,12 +306,35 @@ async def _fetch_gutendex_page(
     return books, next_url
 
 
+def _is_owned_book(
+    b: Dict[str, Any],
+    owned_codes: Set[str],
+    owned_titles: Set[str],
+    owned_pairs: Set[Tuple[str, str]],
+) -> bool:
+    code = (b.get("code") or book_code_from_id(b.get("book_id") or "")).lower()
+    if code in owned_codes or (b.get("book_id") or "").lower() in owned_codes:
+        return True
+    nt = norm_title(b.get("title") or "")
+    if nt and nt in owned_titles:
+        return True
+    pt = primary_title(b.get("title") or "")
+    sn = author_surname(b.get("author") or "")
+    if pt and sn and (pt, sn) in owned_pairs:
+        return True
+    if pt and len(pt) >= 12 and pt in owned_titles:
+        return True
+    return False
+
+
 async def _discover_single_lang(
     client: httpx.AsyncClient,
     lang: str,
     genre: str,
     query: str,
+    owned_codes: Set[str],
     owned_titles: Set[str],
+    owned_pairs: Set[Tuple[str, str]],
     excl: Set[str],
     target_count: int,
 ) -> Tuple[List[Dict[str, Any]], int]:
@@ -168,12 +345,12 @@ async def _discover_single_lang(
     if query.strip():
         params["search"] = query.strip()
 
-    # For EN popular without search/topic, user already owns many top books -> start on page 1..5
+    # For EN popular without search/topic, user already owns many top books -> scan deeper pages too
     url: Optional[str] = str(httpx.URL("https://gutendex.com/books/", params=params))
     fresh: List[Dict[str, Any]] = []
     skipped_owned = 0
     pages_fetched = 0
-    max_pages = 5
+    max_pages = 8
 
     while url and len(fresh) < target_count and pages_fetched < max_pages:
         try:
@@ -182,13 +359,15 @@ async def _discover_single_lang(
             break
         pages_fetched += 1
         for b in page_books:
-            if b["book_id"] in excl:
+            if b["book_id"] in excl or b.get("code") in excl:
                 continue
-            if norm_title(b["title"]) in owned_titles:
+            if _is_owned_book(b, owned_codes, owned_titles, owned_pairs):
                 skipped_owned += 1
                 continue
             fresh.append(b)
             excl.add(b["book_id"])
+            if b.get("code"):
+                excl.add(b["code"])
             if len(fresh) >= target_count:
                 break
         url = next_url
@@ -203,7 +382,7 @@ async def discover_books(
     limit: int = 24,
 ) -> Dict[str, Any]:
     excl = set(exclude_ids or set())
-    owned_titles, owned_count = scan_existing_book_titles()
+    owned_codes, owned_titles, owned_pairs, owned_count = scan_existing_books()
 
     async with httpx.AsyncClient(
         headers={"User-Agent": USER_AGENT}, follow_redirects=True
@@ -212,8 +391,8 @@ async def discover_books(
             import asyncio
             half = max(12, limit // 2)
             (de_books, de_skip), (en_books, en_skip) = await asyncio.gather(
-                _discover_single_lang(client, "de", genre, query, owned_titles, set(excl), half),
-                _discover_single_lang(client, "en", genre, query, owned_titles, set(excl), half),
+                _discover_single_lang(client, "de", genre, query, owned_codes, owned_titles, owned_pairs, set(excl), half),
+                _discover_single_lang(client, "en", genre, query, owned_codes, owned_titles, owned_pairs, set(excl), half),
             )
             # Interleave DE and EN nicely
             fresh: List[Dict[str, Any]] = []
@@ -226,13 +405,14 @@ async def discover_books(
             skipped_owned = de_skip + en_skip
         else:
             fresh, skipped_owned = await _discover_single_lang(
-                client, language, genre, query, owned_titles, excl, limit
+                client, language, genre, query, owned_codes, owned_titles, owned_pairs, excl, limit
             )
 
     return {
         "books": fresh[:limit],
         "count": min(len(fresh), limit),
         "owned_library_count": owned_count,
+        "archive_count": len({c for c in owned_codes if not c.startswith("gutenberg:")}),
         "skipped_owned": skipped_owned,
     }
 
@@ -282,6 +462,14 @@ async def inspect_book_preview(book_id: str, text_url: str) -> Dict[str, Any]:
                         cl = r.headers.get("content-length")
                         total_bytes = int(cl) if (cl and cl.isdigit()) else len(r.content)
                     excerpt = _extract_opening_excerpt(r.content.decode("utf-8", errors="replace"))
+                if total_bytes <= 32768:
+                    try:
+                        h = await client.head(text_url, headers={"User-Agent": USER_AGENT})
+                        cl = h.headers.get("content-length")
+                        if cl and cl.isdigit() and int(cl) > total_bytes:
+                            total_bytes = int(cl)
+                    except Exception:
+                        pass
         except Exception:
             pass
 

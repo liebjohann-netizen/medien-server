@@ -2,11 +2,11 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>BookSwipe · Kostenlose E-Books</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
-<body>
+<body class="swipe-mode">
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
@@ -34,7 +34,15 @@
 
     <!-- TAB: SWIPE -->
     <main class="tab-panel active" id="tab-swipe">
-      <div class="filters-bar">
+      <div class="filter-toggle-row">
+        <button type="button" class="filter-toggle-btn" id="toggleFiltersBtn" aria-expanded="false">
+          <span>⚙ Filter &amp; Suche</span>
+          <span class="filter-summary" id="filterSummary">DE+EN · Alle Genres</span>
+          <span class="filter-caret" id="filterCaret">▾</span>
+        </button>
+      </div>
+
+      <div class="filters-bar collapsed" id="filtersBar">
         <div class="filter-group" id="langFilters">
           <button class="chip active" data-val="all">DE + EN</button>
           <button class="chip" data-val="de">Deutsch</button>
@@ -69,10 +77,14 @@
         </div>
 
         <div class="swipe-controls">
-          <button class="ctrl-btn small" id="btnUndo" title="Letzten Links-Swipe rückgängig (Z)">↶</button>
-          <button class="ctrl-btn nope" id="btnLeft" title="Überspringen (←)">
+          <button class="ctrl-btn small" id="btnUndo" title="Letzte Aktion rückgängig (Z)">↶</button>
+          <button class="ctrl-btn nope" id="btnLeft" title="Dauerhaft verwerfen (←)">
             <span>✕</span>
             <small>Weg</small>
+          </button>
+          <button class="ctrl-btn skip" id="btnSkip" title="Überspringen – kommt später wieder (↓ oder S)">
+            <span>↓</span>
+            <small>Skip</small>
           </button>
           <button class="ctrl-btn like" id="btnRight" title="EPUB direkt laden (→)">
             <span>♥</span>
@@ -81,7 +93,7 @@
         </div>
 
         <div class="hotkey-hint">
-          Tastatur: <kbd>←</kbd> Weg · <kbd>→</kbd> EPUB laden · <kbd>Z</kbd> Zurück
+          Tastatur: <kbd>←</kbd> Weg · <kbd>↓</kbd>/<kbd>S</kbd> Skip (später) · <kbd>→</kbd> EPUB laden · <kbd>Z</kbd> Zurück
         </div>
       </div>
     </main>

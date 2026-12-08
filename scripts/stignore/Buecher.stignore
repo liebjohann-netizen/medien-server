@@ -1,0 +1,5 @@
+# Interne BookSwipe-Dateien nicht aufs Handy synchronisieren
+# (.books-meta.json und .offlinemedia-books.json bleiben synchronisiert)
+.tmp
+*.part
+.downloaded-ids.txt

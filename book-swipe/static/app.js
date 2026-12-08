@@ -6,6 +6,7 @@
     query: "",
     books: [],
     currentIndex: 0,
+    undoStack: [],
     previewCache: {},
     busy: false,
   };
@@ -51,12 +52,14 @@
   // Tabs
   function setTab(name) {
     state.tab = name;
+    document.body.classList.toggle("swipe-mode", name === "swipe");
     document.querySelectorAll(".nav-tab").forEach((b) =>
       b.classList.toggle("active", b.dataset.tab === name)
     );
     document.querySelectorAll(".tab-panel").forEach((p) =>
       p.classList.toggle("active", p.id === `tab-${name}`)
     );
+    if (name !== "swipe") setFiltersOpen(false);
     if (name === "books") loadDownloadedBooks();
   }
   document.querySelectorAll(".nav-tab").forEach((b) =>
@@ -73,6 +76,38 @@
     } catch {}
   }
 
+  const filtersBar = document.getElementById("filtersBar");
+  const toggleFiltersBtn = document.getElementById("toggleFiltersBtn");
+  const filterSummaryEl = document.getElementById("filterSummary");
+  const filterCaretEl = document.getElementById("filterCaret");
+
+  function setFiltersOpen(open) {
+    if (!filtersBar || !toggleFiltersBtn) return;
+    filtersBar.classList.toggle("collapsed", !open);
+    toggleFiltersBtn.setAttribute("aria-expanded", String(open));
+    if (filterCaretEl) filterCaretEl.textContent = open ? "▴" : "▾";
+  }
+
+  function updateFilterSummary() {
+    if (!filterSummaryEl) return;
+    const activeText = (id) => document.querySelector(`#${id} .chip.active`)?.textContent?.trim() || "";
+    const parts = [activeText("langFilters"), activeText("genreFilters")].filter(Boolean);
+    if (state.query) parts.push(`„${state.query}“`);
+    filterSummaryEl.textContent = parts.join(" · ");
+  }
+
+  if (toggleFiltersBtn) {
+    toggleFiltersBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setFiltersOpen(filtersBar.classList.contains("collapsed"));
+    });
+    document.addEventListener("click", (e) => {
+      if (!filtersBar.classList.contains("collapsed") && !e.target.closest("#filtersBar, #toggleFiltersBtn")) {
+        setFiltersOpen(false);
+      }
+    });
+  }
+
   function bindChipGroup(id, key) {
     const g = document.getElementById(id);
     g.querySelectorAll(".chip").forEach((chip) => {
@@ -80,16 +115,20 @@
         g.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
         chip.classList.add("active");
         state[key] = chip.dataset.val;
+        updateFilterSummary();
         loadDeck();
       });
     });
   }
   bindChipGroup("langFilters", "language");
   bindChipGroup("genreFilters", "genre");
+  updateFilterSummary();
 
   document.getElementById("searchForm").addEventListener("submit", (e) => {
     e.preventDefault();
     state.query = document.getElementById("searchInput").value.trim();
+    updateFilterSummary();
+    setFiltersOpen(false);
     loadDeck();
   });
 
@@ -115,6 +154,7 @@
       const res = await api(`/api/discover?${qs.toString()}`);
       state.books = res.books || [];
       state.currentIndex = 0;
+      state.undoStack = [];
       renderDeck();
     } catch (err) {
       deckArea.innerHTML = `<div class="deck-empty">Fehler beim Laden: ${escapeHtml(err.message)}</div>`;
@@ -172,6 +212,7 @@
     el.innerHTML = `
       <div class="stamp left">WEG</div>
       <div class="stamp right">LADEN</div>
+      <div class="stamp down">SPÄTER</div>
       <div class="book-hero">
         <div class="book-cover-wrap">${coverHtml}</div>
         <div class="book-head-info">
@@ -232,14 +273,16 @@
   }
 
   function attachDrag(el) {
-    let startX = 0, dx = 0, dy = 0, dragging = false;
+    let startX = 0, startY = 0, dx = 0, dy = 0, dragging = false;
     const stampL = el.querySelector(".stamp.left");
     const stampR = el.querySelector(".stamp.right");
+    const stampD = el.querySelector(".stamp.down");
 
     el.addEventListener("pointerdown", (e) => {
       if (e.target.closest("a, button, .excerpt-box")) return;
       dragging = true;
       startX = e.clientX;
+      startY = e.clientY;
       dx = 0; dy = 0;
       el.classList.add("dragging");
       el.setPointerCapture(e.pointerId);
@@ -247,21 +290,30 @@
     el.addEventListener("pointermove", (e) => {
       if (!dragging) return;
       dx = e.clientX - startX;
-      el.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${dx * 0.045}deg)`;
-      stampR.style.opacity = dx > 25 ? Math.min(1, dx / 110) : 0;
-      stampL.style.opacity = dx < -25 ? Math.min(1, -dx / 110) : 0;
-      updateBehindCards(Math.abs(dx) / 140);
+      dy = Math.max(0, e.clientY - startY);
+      const absX = Math.abs(dx);
+      const isHoriz = absX > dy * 1.15;
+      const isDown = dy > 30 && dy > absX * 1.1;
+      const rot = isHoriz ? dx * 0.045 : dx * 0.015;
+      el.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(${rot}deg)`;
+      stampR.style.opacity = isHoriz && dx > 25 ? Math.min(1, dx / 100) : 0;
+      stampL.style.opacity = isHoriz && dx < -25 ? Math.min(1, -dx / 100) : 0;
+      stampD.style.opacity = isDown ? Math.min(1, dy / 85) : 0;
+      updateBehindCards(Math.hypot(dx, dy) / 140);
     });
     const endDrag = () => {
       if (!dragging) return;
       dragging = false;
       el.classList.remove("dragging");
-      if (dx > 105) performSwipe("right");
-      else if (dx < -105) performSwipe("left");
+      const absX = Math.abs(dx);
+      if (dy > 75 && dy > absX * 1.15) performSkip();
+      else if (dx > 95 && absX > dy * 1.2) performSwipe("right");
+      else if (dx < -95 && absX > dy * 1.2) performSwipe("left");
       else {
         el.style.transform = "";
         stampL.style.opacity = 0;
         stampR.style.opacity = 0;
+        stampD.style.opacity = 0;
         resetBehindCards();
       }
     };
@@ -373,6 +425,8 @@
       });
       if (action === "right") {
         toast(`Gespeichert in ~/Medien/Buecher: ${book.title} (${fmtSize(res.book?.size_bytes)})`);
+      } else if (action === "left") {
+        state.undoStack.push({ type: "left" });
       }
       advanceStack(topEl);
       refreshStatus();
@@ -390,11 +444,42 @@
     }
   }
 
+  function performSkip() {
+    if (state.busy) return;
+    const book = state.books[state.currentIndex];
+    if (!book) return;
+    state.busy = true;
+    state.undoStack.push({ type: "skip", book });
+    state.books.push(book);
+
+    const topEl = deckArea.querySelector(".swipe-card.depth-0:not(.flying-out)");
+    if (topEl) {
+      topEl.classList.add("flying-out");
+      const stamp = topEl.querySelector(".stamp.down");
+      if (stamp) stamp.style.opacity = "1";
+      topEl.style.transform = "translate3d(0, 420px, 0) scale(0.92)";
+      topEl.style.opacity = "0";
+    }
+
+    advanceStack(topEl);
+    setTimeout(() => { state.busy = false; }, 180);
+  }
+
   document.getElementById("btnLeft").addEventListener("click", () => performSwipe("left"));
+  document.getElementById("btnSkip").addEventListener("click", () => performSkip());
   document.getElementById("btnRight").addEventListener("click", () => performSwipe("right"));
   document.getElementById("btnUndo").addEventListener("click", async () => {
+    const last = state.undoStack.length ? state.undoStack[state.undoStack.length - 1] : null;
+    if (last && last.type === "skip") {
+      state.undoStack.pop();
+      state.books.splice(state.currentIndex, 0, last.book);
+      renderDeck();
+      toast(`Zurückgeholt: ${last.book.title}`);
+      return;
+    }
     try {
       const res = await api("/api/swipe/undo", { method: "POST" });
+      if (last && last.type === "left") state.undoStack.pop();
       toast(`Zurückgeholt: ${res.restored.title}`);
       loadDeck();
     } catch (err) {
@@ -407,6 +492,7 @@
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
     if (e.key === "ArrowLeft") { e.preventDefault(); performSwipe("left"); }
     else if (e.key === "ArrowRight") { e.preventDefault(); performSwipe("right"); }
+    else if (e.key === "ArrowDown" || e.key.toLowerCase() === "s") { e.preventDefault(); performSkip(); }
     else if (e.key.toLowerCase() === "z") document.getElementById("btnUndo").click();
   });
 

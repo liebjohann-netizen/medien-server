@@ -14,10 +14,12 @@ from . import db
 from .discovery import (
     BOOKS_ROOT,
     USER_AGENT,
+    book_code_from_id,
     discover_books,
     inspect_book_preview,
+    record_downloaded_book_id,
     safe_name,
-    scan_existing_book_titles,
+    scan_existing_books,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -52,11 +54,12 @@ async def health():
 async def status():
     swipes = db.get_swiped_ids()
     downloads = db.list_downloaded_books()
-    _, owned_count = scan_existing_book_titles()
+    owned_codes, _, _, owned_count = scan_existing_books()
     return {
         "ok": True,
         "books_root_exists": BOOKS_ROOT.exists(),
         "kavita_library_count": owned_count,
+        "archive_count": len({c for c in owned_codes if not c.startswith("gutenberg:")}),
         "downloaded_via_bookswipe": len(downloads),
         "swiped_left_count": sum(1 for v in swipes.values() if v == "left"),
     }
@@ -104,14 +107,17 @@ async def swipe(payload: BookSwipePayload):
     if not payload.epub_url or not payload.epub_url.startswith("http"):
         raise HTTPException(status_code=400, detail="Kein gültiger EPUB-Download-Link vorhanden.")
 
-    # Download EPUB directly into ~/Medien/Buecher/<Title> - <Author>/<Title>.epub
-    title_clean = safe_name(payload.title, 80)
-    author_clean = safe_name(payload.author, 50)
-    folder_name = f"{title_clean} - {author_clean}" if author_clean and author_clean != "Unbekannt" else title_clean
+    # Download EPUB directly into ~/Medien/Buecher/<Title> - <Author> [pg-ID]/<Title> [pg-ID].epub
+    code = book_code_from_id(payload.book_id)
+    title_clean = safe_name(payload.title, 72)
+    author_clean = safe_name(payload.author, 46)
+    base_folder = f"{title_clean} - {author_clean}" if author_clean and author_clean != "Unbekannt" else title_clean
+    folder_name = f"{base_folder} [{code}]"
+    file_name = f"{title_clean} [{code}].epub"
     target_dir = BOOKS_ROOT / folder_name
     target_dir.mkdir(parents=True, exist_ok=True)
-    target_file = target_dir / f"{title_clean}.epub"
-    tmp_file = target_dir / f".{title_clean}.epub.part"
+    target_file = target_dir / file_name
+    tmp_file = target_dir / f".{file_name}.part"
 
     try:
         async with httpx.AsyncClient(
@@ -128,6 +134,7 @@ async def swipe(payload: BookSwipePayload):
         tmp_file.unlink(missing_ok=True)
         raise HTTPException(status_code=502, detail=f"EPUB-Download fehlgeschlagen: {exc}")
 
+    record_downloaded_book_id(payload.book_id, payload.title or title_clean, payload.author)
     saved = db.save_downloaded_book(
         book_id=payload.book_id,
         title=payload.title or title_clean,
@@ -136,7 +143,7 @@ async def swipe(payload: BookSwipePayload):
         language=payload.language,
         source_url=payload.source_url,
         folder_rel=folder_name,
-        file_rel=f"{folder_name}/{title_clean}.epub",
+        file_rel=f"{folder_name}/{file_name}",
         size_bytes=target_file.stat().st_size,
     )
     db.record_swipe(
@@ -167,9 +174,12 @@ async def reset_left():
 @app.get("/api/books")
 async def list_books():
     books = db.list_downloaded_books()
+    owned_codes, _, _, _ = scan_existing_books()
     for b in books:
         fpath = BOOKS_ROOT / b["file_rel"]
-        b["exists_on_disk"] = fpath.exists()
+        code = book_code_from_id(b["book_id"])
+        b["code"] = code
+        b["exists_on_disk"] = fpath.exists() or code in owned_codes
     return {"books": books}
 
 

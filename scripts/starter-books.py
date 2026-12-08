@@ -234,16 +234,43 @@ def safe_name(text: str, max_len: int = 85) -> str:
     return (cleaned[:max_len] or "Book").strip()
 
 
-def existing_titles() -> set[str]:
-    found: set[str] = set()
+ARCHIVE_FILE = BUECHER_DIR / ".downloaded-ids.txt"
+
+
+def existing_books() -> tuple[set[str], set[str]]:
+    codes: set[str] = set()
+    titles: set[str] = set()
     if not BUECHER_DIR.exists():
-        return found
+        return codes, titles
     for p in BUECHER_DIR.rglob("*.epub"):
         if ".stversions" in p.parts:
             continue
-        found.add(p.parent.name.lower())
-        found.add(p.stem.lower())
-    return found
+        for probe in (p.parent.name, p.stem):
+            m = re.search(r"\[(pg-\d+)\]", probe, re.I)
+            if m:
+                codes.add(m.group(1).lower())
+            titles.add(re.sub(r"\s*\[(?:pg-\d+|bk-[a-z0-9]+)\]\s*$", "", probe, flags=re.I).strip().lower())
+    if ARCHIVE_FILE.exists():
+        try:
+            for line in ARCHIVE_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = line.split("\t")
+                if parts and parts[0].strip():
+                    codes.add(parts[0].strip().lower())
+                if len(parts) >= 2 and parts[1].strip():
+                    titles.add(parts[1].strip().lower())
+        except OSError:
+            pass
+    return codes, titles
+
+
+def record_archived_book(gid: int, label: str) -> None:
+    code = f"pg-{gid}"
+    title, author = (label.split(" - ", 1) + [""])[:2]
+    try:
+        with ARCHIVE_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(f"{code}\t{title.strip()}\t{author.strip()}\n")
+    except OSError:
+        pass
 
 
 def download_epub(gid: int, dest: Path) -> bool:
@@ -290,23 +317,27 @@ def main() -> None:
         return
 
     BUECHER_DIR.mkdir(parents=True, exist_ok=True)
-    owned = existing_titles()
+    owned_codes, owned_titles = existing_books()
     downloaded = 0
     skipped = 0
 
     for i, (gid, lang, label) in enumerate(books, 1):
-        folder = safe_name(label, 90)
-        stem = safe_name(label.split(" - ", 1)[0], 80)
-        if folder.lower() in owned or stem.lower() in owned:
+        code = f"pg-{gid}"
+        folder_base = safe_name(label, 80)
+        stem_base = safe_name(label.split(" - ", 1)[0], 70)
+        if code in owned_codes or folder_base.lower() in owned_titles or stem_base.lower() in owned_titles:
             skipped += 1
             continue
+        folder = f"{folder_base} [{code}]"
         target_dir = BUECHER_DIR / folder
         target_dir.mkdir(parents=True, exist_ok=True)
-        dest = target_dir / f"{stem}.epub"
+        dest = target_dir / f"{stem_base} [{code}].epub"
         print(f"[{i}/{len(books)}] Lade ({lang}) {label}…", flush=True)
         if download_epub(gid, dest):
             downloaded += 1
-            owned.add(folder.lower())
+            owned_codes.add(code)
+            owned_titles.add(folder_base.lower())
+            record_archived_book(gid, label)
         else:
             print(f"  ! Übersprungen (Download fehlgeschlagen für #{gid})", file=sys.stderr)
             try:
